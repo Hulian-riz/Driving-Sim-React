@@ -16,3 +16,7 @@ export default function TabLayout() {
     </ThemeProvider>
   );
 }
+
+
+// cd C:\Users\admin\my-first-app
+// npx eas-cli@latest build -p android --profile preview
