@@ -1,26 +1,32 @@
 import {
-    Canvas,
-    Circle,
-    Group,
-    Path,
-    Rect,
-    RoundedRect,
-    SkFont,
+  BlendMode,
+  Canvas,
+  Circle,
+  Group,
+  Image,
+  Line,
+  Oval,
+  Paint,
+  Picture,
+  Rect,
+  RoundedRect,
+  Shader,
+  vec,
+  Vertices,
 } from '@shopify/react-native-skia';
+import React, { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { MODE7_CONFIG, PropKind, WorldProp } from './mode7Engine';
+import { PedestrianNpc } from './npcManager';
+import { NpcVehicle } from './npcTrafficManager';
 import {
-    MODE7_CONFIG,
-    ProjectedScanline,
-    ProjectedWorldItem,
-    PropKind,
-} from './mode7Engine';
-import {
-    DiamondWarningSignSkia,
-    isSignPointingAtPlayer,
-    OneWaySignSkia,
-    SpeedLimitSignSkia,
-    StopSignSkia,
+  DiamondWarningSignSkia,
+  isSignPointingAtPlayer,
+  OneWaySignSkia,
+  SpeedLimitSignSkia,
+  StopSignSkia,
 } from './roadSigns';
+import { BakedGameAssets } from './structures/spriteBakery';
 import { getActiveSignal, TrafficLightSkia } from './trafficLight';
 
 interface Mode7SkiaViewProps {
@@ -29,43 +35,26 @@ interface Mode7SkiaViewProps {
   playerX: number;
   playerY: number;
   playerAngle: number;
-  speedRatio: number; // abs(speed) / maxSpeed (0..1)
-  gear: number; // 0 = R, 1..6 = Forward
+  speedRatio: number;
+  gear: number;
   isBraking: boolean;
   isTurningLeft: boolean;
   isTurningRight: boolean;
   isOffRoad: boolean;
   signalTimer: number;
-  scanlines: ProjectedScanline[];
-  projectedProps: ProjectedWorldItem[];
-  font?: SkFont | null;
+  worldProps: WorldProp[];
+  npcs: PedestrianNpc[];
+  vehicles: NpcVehicle[];
+  mapCols: number;
+  mapRows: number;
+  tileSize: number;
+  bakedAssets: BakedGameAssets;
 }
 
-function getStructurePalette(kind: PropKind): {
-  wall: string;
-  side: string;
-  roof: string;
-  isTree?: boolean;
-} {
-  switch (kind) {
-    case PropKind.tree:
-      return { wall: '#78350F', side: '#14532D', roof: '#22C55E', isTree: true };
-    case PropKind.house:
-      return { wall: '#F8FAFC', side: '#CBD5E1', roof: '#B91C1C' };
-    case PropKind.shop:
-      return { wall: '#FEF3C7', side: '#E2E8F0', roof: '#1D4ED8' };
-    case PropKind.hospital:
-      return { wall: '#FFFFFF', side: '#E2E8F0', roof: '#DC2626' };
-    case PropKind.school:
-    case PropKind.schoolSmall:
-      return { wall: '#FEF9C3', side: '#E5E7EB', roof: '#D97706' };
-    case PropKind.hotel:
-      return { wall: '#E0F2FE', side: '#BAE6FD', roof: '#0F766E' };
-    case PropKind.apartment:
-    default:
-      return { wall: '#E2E8F0', side: '#94A3B8', roof: '#334155' };
-  }
-}
+type RenderableItem =
+  | { dist: number; x: number; y: number; scale: number; kind: 'prop'; data: WorldProp; key: string }
+  | { dist: number; x: number; y: number; scale: number; kind: 'npc'; data: PedestrianNpc; key: string }
+  | { dist: number; x: number; y: number; scale: number; kind: 'car'; data: NpcVehicle; key: string };
 
 export function Mode7SkiaView({
   width,
@@ -80,26 +69,194 @@ export function Mode7SkiaView({
   isTurningRight,
   isOffRoad,
   signalTimer,
-  scanlines,
-  projectedProps,
-  font,
+  worldProps,
+  npcs,
+  vehicles,
+  mapCols,
+  mapRows,
+  tileSize,
+  bakedAssets,
 }: Mode7SkiaViewProps) {
   const horizonY = height * MODE7_CONFIG.horizonRatio;
+  const groundHeight = Math.max(1, height - horizonY);
+  const texTileSize = 32;
+  const worldToTex = texTileSize / tileSize;
 
-  // Player car behind-the-car dimensions & lean matching car.dart
+  // Build textured Mode 7 perspective quads (1:1 with rendering.dart drawTexturedMode7Ground)
+  const mode7Vertices = useMemo(() => {
+    const strips = 140;
+    const stepY = groundHeight / strips;
+    const camX = playerX - Math.cos(playerAngle) * MODE7_CONFIG.camFollowDist;
+    const camY = playerY - Math.sin(playerAngle) * MODE7_CONFIG.camFollowDist;
+    const cosA = Math.cos(playerAngle);
+    const sinA = Math.sin(playerAngle);
+    const halfWidth = width * 0.5;
+
+    const vertices: { x: number; y: number }[] = [];
+    const textures: { x: number; y: number }[] = [];
+    const indices: number[] = [];
+    let vertBase = 0;
+
+    for (let r = 0; r < strips; r++) {
+      const sy0 = r * stepY + 1.0;
+      const sy1 = (r + 1) * stepY + 1.0;
+      const dist0 = (MODE7_CONFIG.cameraHeight * MODE7_CONFIG.focalLength) / sy0;
+      const dist1 = (MODE7_CONFIG.cameraHeight * MODE7_CONFIG.focalLength) / sy1;
+
+      const scale0 = dist0 / MODE7_CONFIG.focalLength;
+      const scale1 = dist1 / MODE7_CONFIG.focalLength;
+
+      const leftOff0 = -halfWidth * scale0;
+      const rightOff0 = halfWidth * scale0;
+      const tlX = (camX + dist0 * cosA - leftOff0 * sinA) * worldToTex;
+      const tlY = (camY + dist0 * sinA + leftOff0 * cosA) * worldToTex;
+      const trX = (camX + dist0 * cosA - rightOff0 * sinA) * worldToTex;
+      const trY = (camY + dist0 * sinA + rightOff0 * cosA) * worldToTex;
+
+      const leftOff1 = -halfWidth * scale1;
+      const rightOff1 = halfWidth * scale1;
+      const blX = (camX + dist1 * cosA - leftOff1 * sinA) * worldToTex;
+      const blY = (camY + dist1 * sinA + leftOff1 * cosA) * worldToTex;
+      const brX = (camX + dist1 * cosA - rightOff1 * sinA) * worldToTex;
+      const brY = (camY + dist1 * sinA + rightOff1 * cosA) * worldToTex;
+
+      const y0 = horizonY + sy0;
+      const y1 = horizonY + sy1;
+
+      vertices.push(
+        { x: 0, y: y0 },
+        { x: width, y: y0 },
+        { x: width, y: y1 },
+        { x: 0, y: y1 }
+      );
+      textures.push(
+        { x: tlX, y: tlY },
+        { x: trX, y: trY },
+        { x: brX, y: brY },
+        { x: blX, y: blY }
+      );
+      indices.push(
+        vertBase,
+        vertBase + 1,
+        vertBase + 2,
+        vertBase,
+        vertBase + 2,
+        vertBase + 3
+      );
+      vertBase += 4;
+    }
+
+    return { vertices, textures, indices };
+  }, [width, groundHeight, horizonY, playerX, playerY, playerAngle, worldToTex]);
+
+  // Project & Z-sort all 2.5D props, pedestrians, and AI vehicles
+  const sortedItems = useMemo(() => {
+    const camX = playerX - Math.cos(playerAngle) * MODE7_CONFIG.camFollowDist;
+    const camY = playerY - Math.sin(playerAngle) * MODE7_CONFIG.camFollowDist;
+    const cosA = Math.cos(playerAngle);
+    const sinA = Math.sin(playerAngle);
+    const list: RenderableItem[] = [];
+
+    for (let i = 0; i < worldProps.length; i++) {
+      const prop = worldProps[i];
+      const dx = prop.worldX - camX;
+      const dy = prop.worldY - camY;
+      const forwardDist = dx * cosA + dy * sinA;
+      const lateralDist = -dx * sinA + dy * cosA;
+      if (forwardDist > 20 && forwardDist < 2800) {
+        const sy = (MODE7_CONFIG.cameraHeight * MODE7_CONFIG.focalLength) / forwardDist;
+        const screenY = horizonY + sy;
+        const screenX = width * 0.5 + (lateralDist * MODE7_CONFIG.focalLength) / forwardDist;
+        const scale = MODE7_CONFIG.focalLength / forwardDist;
+        const drawW = prop.worldWidth * scale;
+        if (screenX + drawW > -150 && screenX - drawW < width + 150) {
+          list.push({
+            dist: forwardDist,
+            x: screenX,
+            y: screenY,
+            scale,
+            kind: 'prop',
+            data: prop,
+            key: `prop-${i}`,
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dx = npc.worldX - camX;
+      const dy = npc.worldY - camY;
+      const forwardDist = dx * cosA + dy * sinA;
+      const lateralDist = -dx * sinA + dy * cosA;
+      if (forwardDist > 15 && forwardDist < 2200) {
+        const sy = (MODE7_CONFIG.cameraHeight * MODE7_CONFIG.focalLength) / forwardDist;
+        const screenY = horizonY + sy;
+        const screenX = width * 0.5 + (lateralDist * MODE7_CONFIG.focalLength) / forwardDist;
+        const scale = MODE7_CONFIG.focalLength / forwardDist;
+        if (screenX > -80 && screenX < width + 80) {
+          list.push({
+            dist: forwardDist,
+            x: screenX,
+            y: screenY,
+            scale,
+            kind: 'npc',
+            data: npc,
+            key: `npc-${i}`,
+          });
+        }
+      }
+    }
+
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const dx = v.worldX - camX;
+      const dy = v.worldY - camY;
+      const forwardDist = dx * cosA + dy * sinA;
+      const lateralDist = -dx * sinA + dy * cosA;
+      if (forwardDist > 18 && forwardDist < 2400) {
+        const sy = (MODE7_CONFIG.cameraHeight * MODE7_CONFIG.focalLength) / forwardDist;
+        const screenY = horizonY + sy;
+        const screenX = width * 0.5 + (lateralDist * MODE7_CONFIG.focalLength) / forwardDist;
+        const scale = MODE7_CONFIG.focalLength / forwardDist;
+        if (screenX > -120 && screenX < width + 120) {
+          list.push({
+            dist: forwardDist,
+            x: screenX,
+            y: screenY,
+            scale,
+            kind: 'car',
+            data: v,
+            key: `car-${i}`,
+          });
+        }
+      }
+    }
+
+    list.sort((a, b) => b.dist - a.dist);
+    return list;
+  }, [worldProps, npcs, vehicles, playerX, playerY, playerAngle, horizonY, width]);
+
+  // Behind-the-car player dimensions & lean
   const centerX = width * 0.5;
-  const baseY = height - 18;
-  const drawW = Math.min(180, Math.max(120, width * 0.18));
-  const drawH = drawW * 0.63;
+  const baseY = height - 24;
+  const drawW = 200;
+  const drawH = 126;
   const steerLean =
     ((isTurningRight ? 1 : 0) - (isTurningLeft ? 1 : 0)) * speedRatio * 0.045;
   const bumpY =
     isOffRoad && speedRatio > 0.02
-      ? Math.sin(playerX * 0.25 + playerY * 0.25) * 2.2
+      ? Math.sin(playerX * 0.25 + playerY * 0.25) * 2.5
       : 0;
 
-  const carLeft = centerX - drawW * 0.5;
-  const carTop = baseY - drawH;
+  // Minimap top-right placement
+  const hudScale = Math.max(0.62, Math.min(1.0, width / 1100.0));
+  const mapDim = 150 * hudScale;
+  const margin = 16 * hudScale;
+  const mapLeft = width - mapDim - margin;
+  const mapTop = margin;
+  const localPx = (playerX / (mapCols * tileSize)) * 150;
+  const localPy = (playerY / (mapRows * tileSize)) * 150;
 
   return (
     <View style={[styles.wrap, { width, height }]}>
@@ -107,33 +264,125 @@ export function Mode7SkiaView({
         {/* Sky */}
         <Rect x={0} y={0} width={width} height={horizonY} color="#65B8FF" />
 
-        {/* Base ground fill behind scanlines */}
+        {/* Base grass under horizon */}
         <Rect
           x={0}
           y={horizonY}
           width={width}
-          height={Math.max(0, height - horizonY)}
+          height={groundHeight}
           color="#2DAA2D"
         />
 
-        {/* Mode 7 horizontal perspective strips */}
-        {scanlines.map((line) => {
-          const stripH = Math.max(1.5, line.sy1 - line.sy0 + 0.6);
-          return (
-            <Rect
-              key={line.key}
-              x={0}
-              y={line.sy0}
-              width={width}
-              height={stripH}
-              color={line.color}
+        {/* Textured Mode 7 Ground */}
+        <Group>
+          <Paint>
+            <Shader source={bakedAssets.worldShader as any} />
+          </Paint>
+          <Vertices
+            vertices={mode7Vertices.vertices}
+            textures={mode7Vertices.textures}
+            indices={mode7Vertices.indices}
+            blendMode="srcOver"
             />
-          );
-        })}
+        </Group>
 
-        {/* 2.5D sorted world props & signs */}
-        {projectedProps.map((item) => {
-          const { prop, screenX, screenY, scale } = item;
+        {/* Sorted 2.5D Props, Pedestrians & Traffic */}
+        {sortedItems.map((item) => {
+          if (item.kind === 'npc') {
+            const npc = item.data;
+            const frame = Math.floor(npc.animTimer) % 2;
+            const sprite = bakedAssets.npcFrames[npc.outfitIndex]?.[frame];
+            if (!sprite) return null;
+            const dw = 40 * item.scale;
+            const dh = 68 * item.scale;
+            return (
+              <Group key={item.key}>
+                <Oval
+                  x={item.x - dw * 0.375}
+                  y={item.y - Math.max(1, dh * 0.05)}
+                  width={dw * 0.75}
+                  height={Math.max(2, dh * 0.1)}
+                  color="rgba(0,0,0,0.35)"
+                />
+                <Image
+                  image={sprite}
+                  x={item.x - dw * 0.5}
+                  y={item.y - dh}
+                  width={dw}
+                  height={dh}
+                  fit="fill"
+                />
+              </Group>
+            );
+          }
+
+          if (item.kind === 'car') {
+            const v = item.data;
+            let relAngle = (v.angle - playerAngle) % (2 * Math.PI);
+            if (relAngle > Math.PI) relAngle -= 2 * Math.PI;
+            if (relAngle < -Math.PI) relAngle += 2 * Math.PI;
+            const isSideView = Math.abs(relAngle) > 0.65 && Math.abs(relAngle) < 2.45;
+            const isFacingPlayer = Math.abs(relAngle) >= 2.45;
+            const view = isSideView ? 'side' : isFacingPlayer ? 'front' : 'rear';
+            const sprite = bakedAssets.trafficSprites[`${v.colorIndex}-${v.bodyType}-${view}`];
+            if (!sprite) return null;
+            const baseW = isSideView
+              ? v.bodyType === 'jeepney'
+                ? 150
+                : 122
+              : v.bodyType === 'jeepney'
+                ? 88
+                : 80;
+            const baseH = v.bodyType === 'jeepney' ? 78 : 64;
+            const dw = Math.max(16, baseW * item.scale);
+            const dh = Math.max(12, baseH * item.scale);
+
+            return (
+              <Group key={item.key}>
+                <Oval
+                  x={item.x - dw * 0.525}
+                  y={item.y - Math.max(1.5, 6 * item.scale)}
+                  width={dw * 1.05}
+                  height={Math.max(3, 12 * item.scale)}
+                  color="rgba(0,0,0,0.35)"
+                />
+                <Group
+                  transform={
+                    isSideView && relAngle > 0
+                      ? [{ translateX: item.x }, { scaleX: -1 }, { translateX: -item.x }]
+                      : undefined
+                  }
+                >
+                  <Image
+                    image={sprite}
+                    x={item.x - dw * 0.5}
+                    y={item.y - dh}
+                    width={dw}
+                    height={dh}
+                    fit="fill"
+                  />
+                </Group>
+                {view === 'rear' && v.speed < 15 && (
+                  <>
+                    <Circle
+                      cx={item.x - dw * 0.28}
+                      cy={item.y - dh * 0.34}
+                      r={Math.max(2, 5 * item.scale)}
+                      color="rgba(255,23,68,0.85)"
+                    />
+                    <Circle
+                      cx={item.x + dw * 0.28}
+                      cy={item.y - dh * 0.34}
+                      r={Math.max(2, 5 * item.scale)}
+                      color="rgba(255,23,68,0.85)"
+                    />
+                  </>
+                )}
+              </Group>
+            );
+          }
+
+          const prop = item.data;
           const facingPlayer = isSignPointingAtPlayer({
             signX: prop.worldX,
             signY: prop.worldY,
@@ -141,32 +390,26 @@ export function Mode7SkiaView({
             playerX,
             playerY,
           });
-
           if (prop.kind === PropKind.trafficLight) {
             return (
               <TrafficLightSkia
                 key={item.key}
-                x={screenX}
-                baseY={screenY}
-                scale={scale}
-                activeColor={getActiveSignal(
-                  signalTimer,
-                  prop.isHorizontalRoad ?? true
-                )}
+                x={item.x}
+                baseY={item.y}
+                scale={item.scale}
+                activeColor={getActiveSignal(signalTimer, prop.isHorizontalRoad ?? true)}
                 isFacingPlayer={facingPlayer}
               />
             );
           }
-
           if (prop.kind === PropKind.stopSign) {
             return (
               <StopSignSkia
                 key={item.key}
-                x={screenX}
-                baseY={screenY}
-                scale={scale}
+                x={item.x}
+                baseY={item.y}
+                scale={item.scale}
                 isFacingPlayer={facingPlayer}
-                font={font}
               />
             );
           }
@@ -175,29 +418,26 @@ export function Mode7SkiaView({
             return (
               <SpeedLimitSignSkia
                 key={item.key}
-                x={screenX}
-                baseY={screenY}
-                scale={scale}
+                x={item.x}
+                baseY={item.y}
+                scale={item.scale}
                 limitKmh={prop.speedLimit ?? 40}
                 isFacingPlayer={facingPlayer}
-                font={font}
               />
             );
           }
-
           if (prop.kind === PropKind.oneWaySign) {
             return (
               <OneWaySignSkia
                 key={item.key}
-                x={screenX}
-                baseY={screenY}
-                scale={scale}
+                x={item.x}
+                baseY={item.y}
+                scale={item.scale}
                 pointsRight={prop.oneWayRight ?? true}
                 isFacingPlayer={facingPlayer}
               />
             );
           }
-
           if (
             prop.kind === PropKind.pedestrianCrossingSign ||
             prop.kind === PropKind.schoolZoneSign ||
@@ -206,165 +446,130 @@ export function Mode7SkiaView({
             return (
               <DiamondWarningSignSkia
                 key={item.key}
-                x={screenX}
-                baseY={screenY}
-                scale={scale}
-                kind={
-                  prop.kind === PropKind.schoolZoneSign ? 'school' : 'pedestrian'
-                }
+                x={item.x}
+                baseY={item.y}
+                scale={item.scale}
+                kind={prop.kind === PropKind.schoolZoneSign ? 'school' : 'pedestrian'}
                 isFacingPlayer={facingPlayer}
               />
             );
           }
-
-          const pal = getStructurePalette(prop.kind);
-          const w = Math.max(8, prop.worldWidth * scale);
-          const h = Math.max(12, prop.worldHeight * scale);
-
-          if (pal.isTree) {
-            return (
-              <Group key={item.key}>
-                <Rect
-                  x={screenX - w * 0.12}
-                  y={screenY - h * 0.35}
-                  width={w * 0.24}
-                  height={h * 0.35}
-                  color={pal.wall}
-                />
-                <Circle
-                  cx={screenX}
-                  cy={screenY - h * 0.62}
-                  r={w * 0.42}
-                  color={pal.roof}
-                />
-              </Group>
-            );
-          }
-
-          const leftX = screenX - w * 0.5;
-          const topY = screenY - h;
-          const sideShiftX = w * 0.22;
-          const sideShiftY = -h * 0.12;
-          const sidePath = `M ${(leftX + w).toFixed(1)} ${topY.toFixed(1)} L ${(
-            leftX +
-            w +
-            sideShiftX
-          ).toFixed(1)} ${(topY + sideShiftY).toFixed(1)} L ${(
-            leftX +
-            w +
-            sideShiftX
-          ).toFixed(1)} ${(screenY + sideShiftY).toFixed(1)} L ${(
-            leftX + w
-          ).toFixed(1)} ${screenY.toFixed(1)} Z`;
+          const sprite = bakedAssets.propImages[prop.kind];
+          if (!sprite) return null;
+          const dw = prop.worldWidth * item.scale;
+          const dh = prop.worldHeight * item.scale;
 
           return (
             <Group key={item.key}>
-              <Path path={sidePath} color={pal.side} />
-              <Rect x={leftX} y={topY} width={w} height={h} color={pal.wall} />
-              <Rect
-                x={leftX}
-                y={topY}
-                width={w}
-                height={Math.max(3, h * 0.14)}
-                color={pal.roof}
+              <Oval
+                x={item.x - dw * 0.45}
+                y={item.y - Math.max(1.5, dh * 0.04)}
+                width={dw * 0.9}
+                height={Math.max(3, dh * 0.08)}
+                color="rgba(0,0,0,0.25)"
+              />
+              <Image
+                image={sprite}
+                x={item.x - dw * 0.5}
+                y={item.y - dh}
+                width={dw}
+                height={dh}
+                fit="fill"
               />
             </Group>
           );
         })}
 
-        {/* Behind-the-car player vehicle */}
+        {/* Behind-the-car Player Vehicle */}
+        <Oval
+          x={centerX - drawW * 0.48}
+          y={baseY - 10}
+          width={drawW * 0.96}
+          height={24}
+          color="rgba(0,0,0,0.42)"
+        />
         <Group
           transform={[
             { translateX: centerX },
             { translateY: baseY + bumpY },
             { rotate: steerLean },
-            { translateX: -centerX },
-            { translateY: -(baseY + bumpY) },
           ]}
         >
-          {/* Rear tires */}
-          <Rect
-            x={carLeft + drawW * 0.08}
-            y={carTop + drawH * 0.78}
-            width={drawW * 0.14}
-            height={drawH * 0.18}
-            color="#141414"
-          />
-          <Rect
-            x={carLeft + drawW * 0.78}
-            y={carTop + drawH * 0.78}
-            width={drawW * 0.14}
-            height={drawH * 0.18}
-            color="#141414"
-          />
-          {/* Cabin & rear glass */}
+          {bakedAssets.playerCarImage && (
+            <Image
+              image={bakedAssets.playerCarImage}
+              x={-drawW * 0.5}
+              y={-drawH}
+              width={drawW}
+              height={drawH}
+              fit="fill"
+            />
+          )}
           <RoundedRect
-            x={carLeft + drawW * 0.2}
-            y={carTop + drawH * 0.14}
-            width={drawW * 0.6}
-            height={drawH * 0.34}
-            r={6}
-            color="#0277BD"
+            x={-drawW * 0.5 + 28 * (drawW / 240)}
+            y={-drawH + 76 * (drawH / 150)}
+            width={38 * (drawW / 240)}
+            height={14 * (drawH / 150)}
+            r={3}
+            color={isBraking ? '#FF1744' : 'rgba(213,0,0,0.85)'}
           />
           <RoundedRect
-            x={carLeft + drawW * 0.24}
-            y={carTop + drawH * 0.19}
-            width={drawW * 0.52}
-            height={drawH * 0.22}
-            r={4}
-            color="#1C262B"
+            x={drawW * 0.5 - 66 * (drawW / 240)}
+            y={-drawH + 76 * (drawH / 150)}
+            width={38 * (drawW / 240)}
+            height={14 * (drawH / 150)}
+            r={3}
+            color={isBraking ? '#FF1744' : 'rgba(213,0,0,0.85)'}
           />
-          {/* Main rear body */}
-          <RoundedRect
-            x={carLeft + drawW * 0.08}
-            y={carTop + drawH * 0.44}
-            width={drawW * 0.84}
-            height={drawH * 0.42}
-            r={8}
-            color="#0288D1"
-          />
-          {/* Tail / brake lights */}
-          <RoundedRect
-            x={carLeft + drawW * 0.13}
-            y={carTop + drawH * 0.52}
-            width={drawW * 0.16}
-            height={drawH * 0.1}
-            r={2}
-            color={isBraking ? '#FF1744' : '#D50000'}
-          />
-          <RoundedRect
-            x={carLeft + drawW * 0.71}
-            y={carTop + drawH * 0.52}
-            width={drawW * 0.16}
-            height={drawH * 0.1}
-            r={2}
-            color={isBraking ? '#FF1744' : '#D50000'}
-          />
-          {/* Reverse light when gear === 0 */}
           {gear === 0 && (
             <>
               <Rect
-                x={carLeft + drawW * 0.24}
-                y={carTop + drawH * 0.54}
-                width={drawW * 0.05}
-                height={drawH * 0.06}
+                x={-drawW * 0.5 + 54 * (drawW / 240)}
+                y={-drawH + 79 * (drawH / 150)}
+                width={10 * (drawW / 240)}
+                height={8 * (drawH / 150)}
                 color="#FFFDE7"
               />
               <Rect
-                x={carLeft + drawW * 0.71}
-                y={carTop + drawH * 0.54}
-                width={drawW * 0.05}
-                height={drawH * 0.06}
+                x={drawW * 0.5 - 64 * (drawW / 240)}
+                y={-drawH + 79 * (drawH / 150)}
+                width={10 * (drawW / 240)}
+                height={8 * (drawH / 150)}
                 color="#FFFDE7"
               />
             </>
           )}
         </Group>
+
+        {/* Top-Right Minimap */}
+        <RoundedRect
+          x={mapLeft - 4}
+          y={mapTop - 4}
+          width={mapDim + 8}
+          height={mapDim + 8}
+          r={10}
+          color="rgba(0,0,0,0.7)"
+        />
+        <Group transform={[{ translateX: mapLeft }, { translateY: mapTop }, { scale: hudScale }]}>
+{bakedAssets.miniMapPicture && (
+  <Picture picture={bakedAssets.miniMapPicture} />
+)}
+
+          <Circle cx={localPx} cy={localPy} r={4} color="#FF1744" />
+          <Line
+            p1={vec(localPx, localPy)}
+            p2={vec(
+              localPx + Math.cos(playerAngle) * 9,
+              localPy + Math.sin(playerAngle) * 9
+            )}
+            color="#FFFF00"
+            strokeWidth={2}
+          />
+        </Group>
       </Canvas>
     </View>
   );
 }
-
 const styles = StyleSheet.create({
   wrap: {
     overflow: 'hidden',

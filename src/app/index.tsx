@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   StatusBar,
   StyleSheet,
@@ -7,180 +8,221 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { databaseHelper } from '../db/databaseHelper';
+import { TileType } from '../game/mode7Engine';
+import { NpcManager } from '../game/npcManager';
+import { NpcTrafficManager } from '../game/npcTrafficManager';
+import { PlayerCarState } from '../game/playerCar';
+import { ScenarioManager } from '../game/scenarioManager';
+import { ScoringSystem } from '../game/scoringSystem';
 import {
-  buildMode7Scanlines,
-  findBottomRightRoadSpawn,
-  MODE7_CONFIG,
-  projectWorldProps25D,
-  TileType,
-  WorldProp,
-} from '../game/mode7Engine';
+  bakeAllGameAssets,
+  BakedGameAssets,
+} from '../game/structures/spriteBakery';
 import { AuthScreens } from '../screens/AuthScreens';
 import { GameScreen } from '../screens/GameScreen';
 import { MainMenuScreen } from '../screens/MainMenuScreen';
-
-function createFallbackGrid(rows: number, cols: number): TileType[][] {
-  const grid: TileType[][] = Array.from({ length: rows }, () =>
-    Array.from({ length: cols }, () => TileType.grass)
-  );
-
-  const midRow = Math.floor(rows * 0.65);
-  const midCol = Math.floor(cols * 0.55);
-
-  for (let r = 10; r < rows - 10; r++) {
-    for (let c = midCol - 2; c <= midCol + 2; c++) {
-      grid[r][c] = c === midCol ? TileType.centerLineV : TileType.asphalt;
-    }
-  }
-
-  for (let c = 10; c < cols - 10; c++) {
-    for (let r = midRow - 2; r <= midRow + 2; r++) {
-      grid[r][c] = r === midRow ? TileType.centerLineH : TileType.asphalt;
-    }
-  }
-
-  return grid;
-}
-
-function WebFallbackDrivingView({
-  speedRatio,
-  gear,
-  isTurningLeft,
-  isTurningRight,
-}: {
-  speedRatio: number;
-  gear: number;
-  isTurningLeft: boolean;
-  isTurningRight: boolean;
-}) {
-  const tiltDeg = isTurningLeft ? -8 : isTurningRight ? 8 : 0;
-
-  return (
-    <View style={styles.webStage}>
-      <View style={styles.webSky} />
-      <View style={styles.webGround}>
-        <View
-          style={[
-            styles.webRoad,
-            { transform: [{ rotate: `${tiltDeg}deg` }] },
-          ]}
-        >
-          <View style={styles.webLaneLine} />
-        </View>
-      </View>
-      <View style={styles.webHudNote}>
-        <Text style={styles.webHudText}>
-          Web Preview Mode • Gear {gear} • Power {Math.round(speedRatio * 100)}%
-        </Text>
-      </View>
-    </View>
-  );
-}
+import { loadCityMapFromAssets, LoadedCityMap } from './utils/tmxLoader';
 
 export default function Index() {
   const { width, height } = useWindowDimensions();
+  const [booting, setBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<string | null>(null);
   const [isDriving, setIsDriving] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [liveScore, setLiveScore] = useState(100);
+  const [skiaReady, setSkiaReady] = useState(Platform.OS !== 'web');
+  const [mapLoading, setMapLoading] = useState(false);
   const [, setFrameTick] = useState(0);
-  const [NativeSkiaView, setNativeSkiaView] =
+
+  const [SkiaDrivingView, setSkiaDrivingView] =
     useState<React.ComponentType<any> | null>(null);
 
+  const cityMapRef = useRef<LoadedCityMap | null>(null);
+  const bakedAssetsRef = useRef<BakedGameAssets | null>(null);
+
+  const carRef = useRef(new PlayerCarState());
+  const npcManagerRef = useRef(new NpcManager());
+  const trafficManagerRef = useRef(new NpcTrafficManager());
+  const scoringSystemRef = useRef(new ScoringSystem());
+  const scenarioManagerRef = useRef(new ScenarioManager());
+  const signalTimerRef = useRef(0);
+
+  // 1. Check saved session on boot so logged-in users go straight to MainMenuScreen
   useEffect(() => {
-    if (Platform.OS === 'web') return;
-    let mounted = true;
-    import('../game/Mode7SkiaView')
-      .then((m) => {
-        if (mounted) setNativeSkiaView(() => m.Mode7SkiaView);
-      })
-      .catch((e) => console.warn('Failed to load Mode7SkiaView:', e));
+    let active = true;
+    (async () => {
+      try {
+        const savedUser = await databaseHelper.getSavedSessionUsername();
+        if (active && savedUser) {
+          setCurrentUser(savedUser);
+        }
+      } catch (e) {
+        console.warn('Session check failed:', e);
+      } finally {
+        if (active) setBooting(false);
+      }
+    })();
     return () => {
-      mounted = false;
+      active = false;
     };
   }, []);
 
-  const worldGrid = useMemo(
-    () =>
-      createFallbackGrid(
-        MODE7_CONFIG.defaultMapRows,
-        MODE7_CONFIG.defaultMapCols
-      ),
-    []
-  );
+  // 2. Load Skia (including CanvasKit WASM on Web) + Mode7SkiaView
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        if (Platform.OS === 'web') {
+          const { LoadSkiaWeb } = await import(
+            '@shopify/react-native-skia/lib/module/web'
+          );
+          await LoadSkiaWeb();
+        }
+        const mod = await import('../game/Mode7SkiaView');
+        if (active) {
+          setSkiaDrivingView(() => mod.Mode7SkiaView);
+          setSkiaReady(true);
+        }
+      } catch (e) {
+        console.warn('Failed to initialize Skia:', e);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const spawn = useMemo(
-    () =>
-      findBottomRightRoadSpawn({
-        worldGrid,
-        mapRows: MODE7_CONFIG.defaultMapRows,
-        mapCols: MODE7_CONFIG.defaultMapCols,
-        tileSize: MODE7_CONFIG.tileSize,
-      }),
-    [worldGrid]
-  );
+  // 3. Web Keyboard Controls (WASD / Arrow keys + N / M gear shift)
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !isDriving) return;
 
-  const carRef = useRef({
-    x: spawn.x,
-    y: spawn.y,
-    angle: spawn.angle,
-    speed: 0,
-    maxSpeed: 420,
-    currentGear: 1,
-    displayKmh: 0,
-    isBraking: false,
-    isTurningLeft: false,
-    isTurningRight: false,
-    isOffRoad: false,
-    touchGas: false,
-    touchBrake: false,
-    touchLeft: false,
-    touchRight: false,
-    shiftGearUp() {
-      this.currentGear = Math.min(6, this.currentGear + 1);
-    },
-    shiftGearDown() {
-      this.currentGear = Math.max(0, this.currentGear - 1);
-    },
-  });
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const car = carRef.current;
+      const k = e.key.toLowerCase();
+      if (k === 'w' || e.key === 'ArrowUp') car.keyUp = true;
+      if (k === 's' || e.key === 'ArrowDown') car.keyDown = true;
+      if (k === 'a' || e.key === 'ArrowLeft') car.keyLeft = true;
+      if (k === 'd' || e.key === 'ArrowRight') car.keyRight = true;
+      if (k === 'n' && !e.repeat) car.shiftGearDown();
+      if (k === 'm' && !e.repeat) car.shiftGearUp();
+    };
 
-  const scenarioRef = useRef({
-    isExamFinished: false,
-    isExamPassed: false,
-    finalAverageScore: 100,
-    activeQuests: [] as {
-      scenario: { id: string; title: string };
-      recordedScore: number | null;
-      isFailed: boolean;
-    }[],
-  });
+    const handleKeyUp = (e: KeyboardEvent) => {
+      const car = carRef.current;
+      const k = e.key.toLowerCase();
+      if (k === 'w' || e.key === 'ArrowUp') car.keyUp = false;
+      if (k === 's' || e.key === 'ArrowDown') car.keyDown = false;
+      if (k === 'a' || e.key === 'ArrowLeft') car.keyLeft = false;
+      if (k === 'd' || e.key === 'ArrowRight') car.keyRight = false;
+    };
 
-  const worldPropsRef = useRef<WorldProp[]>([]);
-  const signalTimerRef = useRef(0);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [isDriving]);
 
-  const resetCarAndExam = () => {
-    carRef.current.x = spawn.x;
-    carRef.current.y = spawn.y;
-    carRef.current.angle = spawn.angle;
-    carRef.current.speed = 0;
-    carRef.current.currentGear = 1;
-    carRef.current.displayKmh = 0;
-    carRef.current.isBraking = false;
-    carRef.current.isTurningLeft = false;
-    carRef.current.isTurningRight = false;
-    carRef.current.touchGas = false;
-    carRef.current.touchBrake = false;
-    carRef.current.touchLeft = false;
-    carRef.current.touchRight = false;
+  const getTileAtWorld = useCallback((wx: number, wy: number): TileType => {
+    const map = cityMapRef.current;
+    if (!map) return TileType.grass;
+    const col = Math.floor(wx / map.tileSize);
+    const row = Math.floor(wy / map.tileSize);
+    if (row < 0 || row >= map.mapRows || col < 0 || col >= map.mapCols) {
+      return TileType.grass;
+    }
+    return map.worldGrid[row][col];
+  }, []);
 
-    scenarioRef.current.isExamFinished = false;
-    scenarioRef.current.isExamPassed = false;
-    scenarioRef.current.finalAverageScore = 100;
-    setLiveScore(100);
+  const initializeAndStartDrive = useCallback(async () => {
+    setMapLoading(true);
+    try {
+      const map = await loadCityMapFromAssets();
+      cityMapRef.current = map;
+
+      if (!bakedAssetsRef.current) {
+        bakedAssetsRef.current = bakeAllGameAssets({
+          worldGrid: map.worldGrid,
+          worldProps: map.worldProps,
+          mapRows: map.mapRows,
+          mapCols: map.mapCols,
+          tileSize: map.tileSize,
+        });
+      }
+
+      signalTimerRef.current = 0;
+      carRef.current.spawnOnRoad({
+        worldGrid: map.worldGrid,
+        mapRows: map.mapRows,
+        mapCols: map.mapCols,
+        tileSize: map.tileSize,
+      });
+
+      npcManagerRef.current.spawnOnSidewalks({
+        worldGrid: map.worldGrid,
+        mapRows: map.mapRows,
+        mapCols: map.mapCols,
+        tileSize: map.tileSize,
+        count: 45,
+      });
+
+      trafficManagerRef.current.spawnTraffic({
+        worldGrid: map.worldGrid,
+        mapRows: map.mapRows,
+        mapCols: map.mapCols,
+        tileSize: map.tileSize,
+        playerX: carRef.current.x,
+        playerY: carRef.current.y,
+        roadZones: map.roadZones,
+        count: 50,
+      });
+
+      scenarioManagerRef.current.startNewExam(
+        scoringSystemRef.current,
+        map.scenarioZones
+      );
+
+      setPaused(false);
+      setIsDriving(true);
+      setFrameTick((t) => t + 1);
+    } catch (e) {
+      console.error('Failed to load city_map.tmx:', e);
+    } finally {
+      setMapLoading(false);
+    }
+  }, []);
+
+  const resetExam = useCallback(() => {
+    const map = cityMapRef.current;
+    if (!map) return;
+
+    signalTimerRef.current = 0;
+    carRef.current.spawnOnRoad({
+      worldGrid: map.worldGrid,
+      mapRows: map.mapRows,
+      mapCols: map.mapCols,
+      tileSize: map.tileSize,
+    });
+    trafficManagerRef.current.spawnTraffic({
+      worldGrid: map.worldGrid,
+      mapRows: map.mapRows,
+      mapCols: map.mapCols,
+      tileSize: map.tileSize,
+      playerX: carRef.current.x,
+      playerY: carRef.current.y,
+      roadZones: map.roadZones,
+      count: 50,
+    });
+    scenarioManagerRef.current.startNewExam(
+      scoringSystemRef.current,
+      map.scenarioZones
+    );
     setPaused(false);
     setFrameTick((t) => t + 1);
-  };
+  }, []);
 
+  // 4. Main 60FPS Game Loop
   useEffect(() => {
     if (!currentUser || !isDriving || paused) return;
 
@@ -189,63 +231,70 @@ export default function Index() {
 
     const step = () => {
       const now = Date.now();
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      signalTimerRef.current += dt;
-      const car = carRef.current;
+      const map = cityMapRef.current;
+      const scenarioMgr = scenarioManagerRef.current;
 
-      const accelRate = 260;
-      const brakeDecel = 380;
-      const naturalDrag = 140;
-      const gearCap =
-        car.currentGear === 0
-          ? 120
-          : Math.min(car.maxSpeed, car.currentGear * 75);
+      if (map && !scenarioMgr.isExamFinished) {
+        signalTimerRef.current += dt;
+        const car = carRef.current;
+        const currentTile = getTileAtWorld(car.x, car.y);
+        const isOffRoad =
+          currentTile === TileType.grass || currentTile === TileType.sidewalk;
 
-      car.isBraking = car.touchBrake;
-      car.isTurningLeft = car.touchLeft;
-      car.isTurningRight = car.touchRight;
+        npcManagerRef.current.update(dt, {
+          getTileAtWorld,
+          signalTimer: signalTimerRef.current,
+        });
 
-      if (car.touchGas) {
-        if (car.currentGear === 0) {
-          car.speed = Math.max(-gearCap, car.speed - accelRate * dt);
-        } else {
-          car.speed = Math.min(gearCap, car.speed + accelRate * dt);
-        }
-      } else if (car.touchBrake) {
-        if (car.speed > 0) {
-          car.speed = Math.max(0, car.speed - brakeDecel * dt);
-        } else if (car.speed < 0) {
-          car.speed = Math.min(0, car.speed + brakeDecel * dt);
-        } else if (car.currentGear === 0) {
-          car.speed = Math.max(-gearCap, car.speed - accelRate * 0.6 * dt);
-        }
-      } else {
-        if (car.speed > 0) {
-          car.speed = Math.max(0, car.speed - naturalDrag * dt);
-        } else if (car.speed < 0) {
-          car.speed = Math.min(0, car.speed + naturalDrag * dt);
-        }
+        car.update(dt, {
+          isOffRoad,
+          worldProps: map.worldProps,
+          mapCols: map.mapCols,
+          mapRows: map.mapRows,
+          tileSize: map.tileSize,
+        });
+
+        scenarioMgr.update(dt, {
+          playerCarRect: {
+            x: car.x - 18,
+            y: car.y - 18,
+            width: 36,
+            height: 36,
+          },
+          scenarioZones: map.scenarioZones,
+          scoringSystem: scoringSystemRef.current,
+        });
+
+        scoringSystemRef.current.update(dt, {
+          playerCar: car,
+          worldProps: map.worldProps,
+          npcs: npcManagerRef.current.npcs,
+          signalTimer: signalTimerRef.current,
+          isOffRoad,
+          getTileAtWorld,
+          scenarioZones: map.scenarioZones,
+          roadZones: map.roadZones,
+          activeScenarioId: scenarioMgr.currentQuest?.scenario.id ?? null,
+        });
+
+        trafficManagerRef.current.update(dt, {
+          worldGrid: map.worldGrid,
+          mapRows: map.mapRows,
+          mapCols: map.mapCols,
+          tileSize: map.tileSize,
+          getTileAtWorld,
+          worldProps: map.worldProps,
+          scenarioZones: map.scenarioZones,
+          signalTimer: signalTimerRef.current,
+          playerX: car.x,
+          playerY: car.y,
+          pedestrians: npcManagerRef.current.npcs,
+          roadZones: map.roadZones,
+        });
       }
-
-      if (Math.abs(car.speed) > 4) {
-        const steerDir = car.speed >= 0 ? 1 : -1;
-        const turnSpeed = 2.1 * steerDir;
-        if (car.touchLeft) car.angle -= turnSpeed * dt;
-        if (car.touchRight) car.angle += turnSpeed * dt;
-      }
-
-      const nextX = car.x + Math.cos(car.angle) * car.speed * dt;
-      const nextY = car.y + Math.sin(car.angle) * car.speed * dt;
-      const maxWorldX =
-        MODE7_CONFIG.defaultMapCols * MODE7_CONFIG.tileSize - 32;
-      const maxWorldY =
-        MODE7_CONFIG.defaultMapRows * MODE7_CONFIG.tileSize - 32;
-
-      car.x = Math.max(32, Math.min(maxWorldX, nextX));
-      car.y = Math.max(32, Math.min(maxWorldY, nextY));
-      car.displayKmh = Math.round((Math.abs(car.speed) / car.maxSpeed) * 100);
 
       setFrameTick((t) => (t + 1) % 1000000);
       rafId = requestAnimationFrame(step);
@@ -253,7 +302,19 @@ export default function Index() {
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [currentUser, isDriving, paused]);
+  }, [currentUser, isDriving, paused, getTileAtWorld]);
+
+  if (booting || mapLoading) {
+    return (
+      <View style={[styles.root, styles.center]}>
+        <StatusBar hidden />
+        <ActivityIndicator size="large" color="#38BDF8" />
+        <Text style={styles.loadingText}>
+          {mapLoading ? 'Baking City Map & LTO Assets...' : 'Loading Profile...'}
+        </Text>
+      </View>
+    );
+  }
 
   if (!currentUser) {
     return (
@@ -268,78 +329,57 @@ export default function Index() {
       </View>
     );
   }
-
-  if (isDriving) {
+  if (isDriving && cityMapRef.current) {
     const car = carRef.current;
-    const speedRatio = Math.min(1, Math.abs(car.speed) / car.maxSpeed);
-
-    const scanlines =
-      Platform.OS === 'web'
-        ? []
-        : buildMode7Scanlines({
-            width,
-            height,
-            playerX: car.x,
-            playerY: car.y,
-            playerAngle: car.angle,
-            worldGrid,
-            mapRows: MODE7_CONFIG.defaultMapRows,
-            mapCols: MODE7_CONFIG.defaultMapCols,
-            tileSize: MODE7_CONFIG.tileSize,
-          });
-
-    const projectedProps =
-      Platform.OS === 'web'
-        ? []
-        : projectWorldProps25D({
-            width,
-            height,
-            playerX: car.x,
-            playerY: car.y,
-            playerAngle: car.angle,
-            worldProps: worldPropsRef.current,
-          });
+    const map = cityMapRef.current;
+    const currentTile = getTileAtWorld(car.x, car.y);
+    const isOffRoad =
+      currentTile === TileType.grass || currentTile === TileType.sidewalk;
+    const speedRatio = Math.min(1, Math.abs(car.speed) / PlayerCarState.maxSpeed);
 
     return (
       <View style={styles.root}>
         <StatusBar hidden />
         <GameScreen
           username={currentUser}
-          car={car as any}
-          scenarioManager={scenarioRef.current as any}
-          liveScore={liveScore}
+          car={car}
+          scoringSystem={scoringSystemRef.current}
+          scenarioManager={scenarioManagerRef.current}
           paused={paused}
           onTogglePause={setPaused}
-          onResetExam={resetCarAndExam}
+          onResetExam={resetExam}
           onExitToMenu={() => {
             setIsDriving(false);
             setPaused(false);
           }}
         >
-          {Platform.OS === 'web' || !NativeSkiaView ? (
-            <WebFallbackDrivingView
-              speedRatio={speedRatio}
-              gear={car.currentGear}
-              isTurningLeft={car.isTurningLeft}
-              isTurningRight={car.isTurningRight}
-            />
-          ) : (
-            <NativeSkiaView
+          {skiaReady && SkiaDrivingView && bakedAssetsRef.current ? (
+            <SkiaDrivingView
               width={width}
               height={height}
               playerX={car.x}
               playerY={car.y}
               playerAngle={car.angle}
               speedRatio={speedRatio}
-              gear={car.currentGear}
+              gear={car.gear}
               isBraking={car.isBraking}
               isTurningLeft={car.isTurningLeft}
               isTurningRight={car.isTurningRight}
-              isOffRoad={car.isOffRoad}
+              isOffRoad={isOffRoad}
               signalTimer={signalTimerRef.current}
-              scanlines={scanlines}
-              projectedProps={projectedProps}
+              worldProps={map.worldProps}
+              npcs={npcManagerRef.current.npcs}
+              vehicles={trafficManagerRef.current.vehicles}
+              mapCols={map.mapCols}
+              mapRows={map.mapRows}
+              tileSize={map.tileSize}
+              bakedAssets={bakedAssetsRef.current}
             />
+          ) : (
+            <View style={[styles.root, styles.center]}>
+              <ActivityIndicator size="large" color="#38BDF8" />
+              <Text style={styles.loadingText}>Initializing Renderer...</Text>
+            </View>
           )}
         </GameScreen>
       </View>
@@ -351,11 +391,9 @@ export default function Index() {
       <StatusBar hidden />
       <MainMenuScreen
         username={currentUser}
-        onStartDriving={() => {
-          resetCarAndExam();
-          setIsDriving(true);
-        }}
-        onLogout={() => {
+        onStartDriving={initializeAndStartDrive}
+        onLogout={async () => {
+          await databaseHelper.setSavedSessionUsername(null);
           setIsDriving(false);
           setCurrentUser(null);
         }}
@@ -366,39 +404,6 @@ export default function Index() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0B1020' },
-  webStage: { flex: 1, backgroundColor: '#0F172A' },
-  webSky: { flex: 0.42, backgroundColor: '#1E3A8A' },
-  webGround: {
-    flex: 0.58,
-    backgroundColor: '#14532D',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  webRoad: {
-    width: '55%',
-    height: '130%',
-    backgroundColor: '#334155',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  webLaneLine: {
-    width: 6,
-    height: '100%',
-    backgroundColor: '#FACC15',
-  },
-  webHudNote: {
-    position: 'absolute',
-    bottom: 96,
-    alignSelf: 'center',
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  webHudText: {
-    color: '#E2E8F0',
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  center: { justifyContent: 'center', alignItems: 'center' },
+  loadingText: { color: '#E2E8F0', marginTop: 12, fontSize: 14, fontWeight: '700' },
 });
