@@ -147,7 +147,7 @@ export function Mode7SkiaView({
   }, [width, groundHeight, horizonY, playerX, playerY, playerAngle, worldToTex]);
 
   // Project & Z-sort all 2.5D props, pedestrians, and AI vehicles
-  const sortedItems = useMemo(() => {
+  const sortedItems = (() => {
     const camX = playerX - Math.cos(playerAngle) * MODE7_CONFIG.camFollowDist;
     const camY = playerY - Math.sin(playerAngle) * MODE7_CONFIG.camFollowDist;
     const cosA = Math.cos(playerAngle);
@@ -232,7 +232,8 @@ export function Mode7SkiaView({
 
     list.sort((a, b) => b.dist - a.dist);
     return list;
-  }, [worldProps, npcs, vehicles, playerX, playerY, playerAngle, horizonY, width]);
+  })();
+
 
   // Behind-the-car player dimensions & lean
   const centerX = width * 0.5;
