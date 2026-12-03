@@ -1,3 +1,5 @@
+import { ScoringSystem } from './scoringSystem';
+
 export interface DrivingScenario {
   id: string;
   title: string;
@@ -111,7 +113,7 @@ export class ScenarioManager {
   }
 
   startNewExam(
-    onResetScore: () => void,
+    scoringSystem: ScoringSystem,
     availableZones: Record<string, RectBox>
   ): void {
     const matched = ScenarioManager.allScenarios.filter((s) =>
@@ -134,7 +136,7 @@ export class ScenarioManager {
     this.isInActiveZone = false;
     this.isExamFinished = false;
     this.finalAverageScore = 0;
-    onResetScore();
+    scoringSystem.reset();
 
     this.showInstructorMessage(
       `Instructor: Complete the ${this.activeQuests.length} driving scenarios. Good luck!`
@@ -146,11 +148,11 @@ export class ScenarioManager {
     params: {
       playerCarRect: RectBox;
       scenarioZones: Record<string, RectBox>;
-      liveScore: number;
-      onScoreFailThreshold: (recordedScore: number, failed: boolean) => void;
-      onNextQuestScoreReset: () => void;
+      scoringSystem: ScoringSystem;
     }
   ): void {
+    const { playerCarRect, scenarioZones, scoringSystem } = params;
+
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.instructorToast = null;
@@ -159,31 +161,21 @@ export class ScenarioManager {
     if (this.isExamFinished || !this.currentQuest) return;
 
     const quest = this.currentQuest;
-    const targetZone = params.scenarioZones[quest.scenario.id];
+    const targetZone = scenarioZones[quest.scenario.id];
 
-    if (params.liveScore <= 40) {
-      this.completeCurrentQuest(
-        params.liveScore,
-        true,
-        params.onScoreFailThreshold,
-        params.onNextQuestScoreReset
-      );
+    if (scoringSystem.score <= 40) {
+      this.completeCurrentQuest(scoringSystem.score, true, scoringSystem);
       return;
     }
 
     if (targetZone) {
-      const overlapping = rectsOverlap(params.playerCarRect, targetZone);
+      const overlapping = rectsOverlap(playerCarRect, targetZone);
       if (overlapping && !this.isInActiveZone) {
         this.isInActiveZone = true;
         this.showInstructorMessage(`Entered: ${quest.scenario.title}`);
       } else if (!overlapping && this.isInActiveZone) {
         this.isInActiveZone = false;
-        this.completeCurrentQuest(
-          params.liveScore,
-          false,
-          params.onScoreFailThreshold,
-          params.onNextQuestScoreReset
-        );
+        this.completeCurrentQuest(scoringSystem.score, false, scoringSystem);
       }
     }
   }
@@ -191,8 +183,7 @@ export class ScenarioManager {
   private completeCurrentQuest(
     recordedScore: number,
     failed: boolean,
-    onScoreFailThreshold: (recordedScore: number, failed: boolean) => void,
-    onNextQuestScoreReset: () => void
+    scoringSystem: ScoringSystem
   ): void {
     const quest = this.activeQuests[this.currentQuestIndex];
     quest.recordedScore = recordedScore;
@@ -204,7 +195,6 @@ export class ScenarioManager {
         ? `Instructor: Failed (${quest.scenario.title})`
         : 'Instructor: Great! Proceed to the next quest.'
     );
-    onScoreFailThreshold(recordedScore, failed);
 
     this.currentQuestIndex++;
     this.isInActiveZone = false;
@@ -217,7 +207,7 @@ export class ScenarioManager {
       this.finalAverageScore = sum / Math.max(1, this.activeQuests.length);
       this.isExamFinished = true;
     } else {
-      onNextQuestScoreReset();
+      scoringSystem.resetForNextQuest();
     }
   }
 
