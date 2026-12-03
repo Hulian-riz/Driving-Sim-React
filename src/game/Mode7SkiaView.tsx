@@ -1,20 +1,17 @@
 import {
-  BlendMode,
   Canvas,
   Circle,
   Group,
-  Image,
+  ImageShader,
   Line,
   Oval,
-  Paint,
   Picture,
   Rect,
   RoundedRect,
-  Shader,
   vec,
   Vertices,
 } from '@shopify/react-native-skia';
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { MODE7_CONFIG, PropKind, WorldProp } from './mode7Engine';
 import { PedestrianNpc } from './npcManager';
@@ -275,15 +272,17 @@ export function Mode7SkiaView({
 
         {/* Textured Mode 7 Ground */}
         <Group>
-          <Paint>
-            <Shader source={bakedAssets.worldShader as any} />
-          </Paint>
+          <ImageShader
+            image={bakedAssets.worldTexture}
+            fit="none"
+            tx="clamp"
+            ty="clamp"
+          />
           <Vertices
             vertices={mode7Vertices.vertices}
             textures={mode7Vertices.textures}
             indices={mode7Vertices.indices}
-            blendMode="srcOver"
-            />
+          />
         </Group>
 
         {/* Sorted 2.5D Props, Pedestrians & Traffic */}
@@ -304,14 +303,16 @@ export function Mode7SkiaView({
                   height={Math.max(2, dh * 0.1)}
                   color="rgba(0,0,0,0.35)"
                 />
-                <Image
-                  image={sprite}
-                  x={item.x - dw * 0.5}
-                  y={item.y - dh}
-                  width={dw}
-                  height={dh}
-                  fit="fill"
-                />
+                <Group
+                  transform={[
+                    { translateX: item.x - dw * 0.5 },
+                    { translateY: item.y - dh },
+                    { scaleX: dw / 64 },
+                    { scaleY: dh / 110 },
+                  ]}
+                >
+                  <Picture picture={sprite} />
+                </Group>
               </Group>
             );
           }
@@ -324,8 +325,17 @@ export function Mode7SkiaView({
             const isSideView = Math.abs(relAngle) > 0.65 && Math.abs(relAngle) < 2.45;
             const isFacingPlayer = Math.abs(relAngle) >= 2.45;
             const view = isSideView ? 'side' : isFacingPlayer ? 'front' : 'rear';
-            const sprite = bakedAssets.trafficSprites[`${v.colorIndex}-${v.bodyType}-${view}`];
+            const sprite =
+              bakedAssets.trafficSprites[`${v.colorIndex}-${v.bodyType}-${view}`];
             if (!sprite) return null;
+            const rawW = isSideView
+              ? v.bodyType === 'jeepney'
+                ? 170
+                : 140
+              : v.bodyType === 'jeepney'
+                ? 104
+                : 96;
+            const rawH = v.bodyType === 'jeepney' ? 92 : 76;
             const baseW = isSideView
               ? v.bodyType === 'jeepney'
                 ? 150
@@ -349,18 +359,21 @@ export function Mode7SkiaView({
                 <Group
                   transform={
                     isSideView && relAngle > 0
-                      ? [{ translateX: item.x }, { scaleX: -1 }, { translateX: -item.x }]
-                      : undefined
+                      ? [
+                        { translateX: item.x + dw * 0.5 },
+                        { translateY: item.y - dh },
+                        { scaleX: -(dw / rawW) },
+                        { scaleY: dh / rawH },
+                      ]
+                      : [
+                        { translateX: item.x - dw * 0.5 },
+                        { translateY: item.y - dh },
+                        { scaleX: dw / rawW },
+                        { scaleY: dh / rawH },
+                      ]
                   }
                 >
-                  <Image
-                    image={sprite}
-                    x={item.x - dw * 0.5}
-                    y={item.y - dh}
-                    width={dw}
-                    height={dh}
-                    fit="fill"
-                  />
+                  <Picture picture={sprite} />
                 </Group>
                 {view === 'rear' && v.speed < 15 && (
                   <>
@@ -454,7 +467,7 @@ export function Mode7SkiaView({
               />
             );
           }
-          const sprite = bakedAssets.propImages[prop.kind];
+          const sprite = bakedAssets.propPictures[prop.kind];
           if (!sprite) return null;
           const dw = prop.worldWidth * item.scale;
           const dh = prop.worldHeight * item.scale;
@@ -468,18 +481,18 @@ export function Mode7SkiaView({
                 height={Math.max(3, dh * 0.08)}
                 color="rgba(0,0,0,0.25)"
               />
-              <Image
-                image={sprite}
-                x={item.x - dw * 0.5}
-                y={item.y - dh}
-                width={dw}
-                height={dh}
-                fit="fill"
-              />
+              <Group
+                transform={[
+                  { translateX: item.x - dw * 0.5 },
+                  { translateY: item.y - dh },
+                  { scale: item.scale },
+                ]}
+              >
+                <Picture picture={sprite} />
+              </Group>
             </Group>
           );
         })}
-
         {/* Behind-the-car Player Vehicle */}
         <Oval
           x={centerX - drawW * 0.48}
@@ -495,15 +508,17 @@ export function Mode7SkiaView({
             { rotate: steerLean },
           ]}
         >
-          {bakedAssets.playerCarImage && (
-            <Image
-              image={bakedAssets.playerCarImage}
-              x={-drawW * 0.5}
-              y={-drawH}
-              width={drawW}
-              height={drawH}
-              fit="fill"
-            />
+          {bakedAssets.playerCarPicture && (
+            <Group
+              transform={[
+                { translateX: -drawW * 0.5 },
+                { translateY: -drawH },
+                { scaleX: drawW / 240 },
+                { scaleY: drawH / 150 },
+              ]}
+            >
+              <Picture picture={bakedAssets.playerCarPicture} />
+            </Group>
           )}
           <RoundedRect
             x={-drawW * 0.5 + 28 * (drawW / 240)}
@@ -551,10 +566,9 @@ export function Mode7SkiaView({
           color="rgba(0,0,0,0.7)"
         />
         <Group transform={[{ translateX: mapLeft }, { translateY: mapTop }, { scale: hudScale }]}>
-{bakedAssets.miniMapPicture && (
-  <Picture picture={bakedAssets.miniMapPicture} />
-)}
-
+          {bakedAssets.miniMapPicture && (
+            <Picture picture={bakedAssets.miniMapPicture} />
+          )}
           <Circle cx={localPx} cy={localPy} r={4} color="#FF1744" />
           <Line
             p1={vec(localPx, localPy)}
@@ -570,6 +584,7 @@ export function Mode7SkiaView({
     </View>
   );
 }
+
 const styles = StyleSheet.create({
   wrap: {
     overflow: 'hidden',

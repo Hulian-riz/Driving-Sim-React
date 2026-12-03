@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import DrivingCanvasEntry from '../game/DrivingCanvasEntry';
 import {
   ActivityIndicator,
   Platform,
@@ -15,10 +16,7 @@ import { NpcTrafficManager } from '../game/npcTrafficManager';
 import { PlayerCarState } from '../game/playerCar';
 import { ScenarioManager } from '../game/scenarioManager';
 import { ScoringSystem } from '../game/scoringSystem';
-import {
-  bakeAllGameAssets,
-  BakedGameAssets,
-} from '../game/structures/spriteBakery';
+import type { BakedGameAssets } from '../game/structures/spriteBakery';
 import { AuthScreens } from '../screens/AuthScreens';
 import { GameScreen } from '../screens/GameScreen';
 import { MainMenuScreen } from '../screens/MainMenuScreen';
@@ -68,29 +66,28 @@ export default function Index() {
   }, []);
 
   // 2. Load Skia (including CanvasKit WASM on Web) + Mode7SkiaView
+  const [SkiaWrapper, setSkiaWrapper] = useState<React.ComponentType<any> | null>(null);
+
   useEffect(() => {
     let active = true;
     (async () => {
-      try {
-        if (Platform.OS === 'web') {
-          const { LoadSkiaWeb } = await import(
-            '@shopify/react-native-skia/lib/module/web'
-          );
-          await LoadSkiaWeb();
-        }
-        const mod = await import('../game/Mode7SkiaView');
+      if (Platform.OS === 'web') {
+        const { WithSkiaWeb } = await import(
+          '@shopify/react-native-skia/lib/module/web'
+        );
         if (active) {
-          setSkiaDrivingView(() => mod.Mode7SkiaView);
+          setSkiaWrapper(() => WithSkiaWeb);
           setSkiaReady(true);
         }
-      } catch (e) {
-        console.warn('Failed to initialize Skia:', e);
+      } else {
+        setSkiaReady(true);
       }
     })();
     return () => {
       active = false;
     };
   }, []);
+
 
   // 3. Web Keyboard Controls (WASD / Arrow keys + N / M gear shift)
   useEffect(() => {
@@ -141,16 +138,6 @@ export default function Index() {
       const map = await loadCityMapFromAssets();
       cityMapRef.current = map;
 
-      if (!bakedAssetsRef.current) {
-        bakedAssetsRef.current = bakeAllGameAssets({
-          worldGrid: map.worldGrid,
-          worldProps: map.worldProps,
-          mapRows: map.mapRows,
-          mapCols: map.mapCols,
-          tileSize: map.tileSize,
-        });
-      }
-
       signalTimerRef.current = 0;
       carRef.current.spawnOnRoad({
         worldGrid: map.worldGrid,
@@ -192,6 +179,7 @@ export default function Index() {
       setMapLoading(false);
     }
   }, []);
+
 
   const resetExam = useCallback(() => {
     const map = cityMapRef.current;
@@ -337,6 +325,29 @@ export default function Index() {
       currentTile === TileType.grass || currentTile === TileType.sidewalk;
     const speedRatio = Math.min(1, Math.abs(car.speed) / PlayerCarState.maxSpeed);
 
+    const canvasProps = {
+      map,
+      bakedAssetsRef,
+      width,
+      height,
+      playerX: car.x,
+      playerY: car.y,
+      playerAngle: car.angle,
+      speedRatio,
+      gear: car.gear,
+      isBraking: car.isBraking,
+      isTurningLeft: car.isTurningLeft,
+      isTurningRight: car.isTurningRight,
+      isOffRoad,
+      signalTimer: signalTimerRef.current,
+      worldProps: map.worldProps,
+      npcs: npcManagerRef.current.npcs,
+      vehicles: trafficManagerRef.current.vehicles,
+      mapCols: map.mapCols,
+      mapRows: map.mapRows,
+      tileSize: map.tileSize,
+    };
+
     return (
       <View style={styles.root}>
         <StatusBar hidden />
@@ -353,34 +364,7 @@ export default function Index() {
             setPaused(false);
           }}
         >
-          {skiaReady && SkiaDrivingView && bakedAssetsRef.current ? (
-            <SkiaDrivingView
-              width={width}
-              height={height}
-              playerX={car.x}
-              playerY={car.y}
-              playerAngle={car.angle}
-              speedRatio={speedRatio}
-              gear={car.gear}
-              isBraking={car.isBraking}
-              isTurningLeft={car.isTurningLeft}
-              isTurningRight={car.isTurningRight}
-              isOffRoad={isOffRoad}
-              signalTimer={signalTimerRef.current}
-              worldProps={map.worldProps}
-              npcs={npcManagerRef.current.npcs}
-              vehicles={trafficManagerRef.current.vehicles}
-              mapCols={map.mapCols}
-              mapRows={map.mapRows}
-              tileSize={map.tileSize}
-              bakedAssets={bakedAssetsRef.current}
-            />
-          ) : (
-            <View style={[styles.root, styles.center]}>
-              <ActivityIndicator size="large" color="#38BDF8" />
-              <Text style={styles.loadingText}>Initializing Renderer...</Text>
-            </View>
-          )}
+          <DrivingCanvasEntry {...canvasProps} />
         </GameScreen>
       </View>
     );

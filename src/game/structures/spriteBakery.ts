@@ -1,41 +1,41 @@
-import {
-    BlendMode,
-    FilterMode,
-    MipmapMode,
-    Skia,
-    SkImage,
-    SkPicture,
-    TileMode,
-} from '@shopify/react-native-skia';
+import type { SkImage, SkPicture } from '@shopify/react-native-skia';
 import { PropKind, TileType, WorldProp } from '../mode7Engine';
 import { VehicleBodyType } from '../npcTrafficManager';
 
+function getSkia() {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mod = require('@shopify/react-native-skia');
+  return mod.Skia ?? mod.default?.Skia;
+}
+
 function makePaint(colorHex: string, alpha = 1) {
-    const p = Skia.Paint();
-    p.setColor(Skia.Color(colorHex));
-    if (alpha < 1) p.setAlphaf(alpha);
-    p.setAntiAlias(true);
-    return p;
+  const Skia = getSkia();
+  const p = Skia.Paint();
+  p.setColor(Skia.Color(colorHex));
+  if (alpha < 1) p.setAlphaf(alpha);
+  p.setAntiAlias(true);
+  return p;
 }
 
 function makeStrokePaint(colorHex: string, strokeWidth: number) {
-    const p = Skia.Paint();
-    p.setColor(Skia.Color(colorHex));
-    p.setStyle(1); // Stroke
-    p.setStrokeWidth(strokeWidth);
-    p.setAntiAlias(true);
-    return p;
+  const Skia = getSkia();
+  const p = Skia.Paint();
+  p.setColor(Skia.Color(colorHex));
+  p.setStyle(1); // Stroke
+  p.setStrokeWidth(strokeWidth);
+  p.setAntiAlias(true);
+  return p;
 }
 
 export interface BakedGameAssets {
     worldTexture: SkImage;
-    worldShader: ReturnType<SkImage['makeShaderOptions']>;
+    worldShader: any;
     miniMapPicture: SkPicture;
-    playerCarImage: SkImage;
-    propImages: Partial<Record<PropKind, SkImage>>;
-    npcFrames: [SkImage, SkImage][];
-    trafficSprites: Record<string, SkImage>;
-}
+    playerCarPicture: SkPicture;
+    propPictures: Partial<Record<PropKind, SkPicture>>;
+    npcFrames: [SkPicture, SkPicture][];
+    trafficSprites: Record<string, SkPicture>;
+  }  
 
 // 1. Pre-bake the entire Mode 7 ground texture (matches rendering.dart)
 export function bakeWorldTexture(params: {
@@ -43,8 +43,10 @@ export function bakeWorldTexture(params: {
     mapRows: number;
     mapCols: number;
     texTileSize?: number;
-}): { image: SkImage; shader: ReturnType<SkImage['makeShaderOptions']> } {
+  }) {
+    const Skia = getSkia();
     const { worldGrid, mapRows, mapCols, texTileSize = 32 } = params;
+    // ... rest of function unchanged  
     const width = mapCols * texTileSize;
     const height = mapRows * texTileSize;
 
@@ -144,13 +146,14 @@ export function bakeWorldTexture(params: {
     const picture = recorder.finishRecordingAsPicture();
     const surface = Skia.Surface.MakeOffscreen(width, height)!;
     surface.getCanvas().drawPicture(picture);
-    const image = surface.makeImageSnapshot();
+    const rawImg = surface.makeImageSnapshot();
+    const image = rawImg.makeNonTextureImage ? rawImg.makeNonTextureImage() : rawImg;  
     const shader = image.makeShaderOptions(
-        TileMode.Clamp,
-        TileMode.Clamp,
-        FilterMode.Linear,
-        MipmapMode.None
-    );
+        0, // TileMode.Clamp
+        0, // TileMode.Clamp
+        1, // FilterMode.Linear
+        0  // MipmapMode.None
+      );    
     return { image, shader };
 
 }
@@ -163,8 +166,10 @@ export function bakeMiniMapPicture(params: {
     mapCols: number;
     tileSize: number;
     miniMapSize?: number;
-}): SkPicture {
+  }): SkPicture {
+    const Skia = getSkia();
     const {
+    // ... rest of function unchanged  
         worldGrid,
         worldProps,
         mapRows,
@@ -214,19 +219,18 @@ export function bakeMiniMapPicture(params: {
     return recorder.finishRecordingAsPicture();
 }
 
-function recordImage(
+function recordPicture(
     w: number,
     h: number,
-    draw: (canvas: ReturnType<ReturnType<typeof Skia.PictureRecorder>['beginRecording']>) => void
-): SkImage {
+    draw: (canvas: any) => void
+  ): SkPicture {
+    const Skia = getSkia();
     const rec = Skia.PictureRecorder();
     const canvas = rec.beginRecording(Skia.XYWHRect(0, 0, w, h));
     draw(canvas);
-    const pic = rec.finishRecordingAsPicture();
-    const surface = Skia.Surface.MakeOffscreen(w, h)!;
-    surface.getCanvas().drawPicture(pic);
-    return surface.makeImageSnapshot();
-}
+    return rec.finishRecordingAsPicture();
+  }
+  
 
 
 // 3. Bake all structures, player car, pedestrians, and AI vehicles
@@ -236,7 +240,8 @@ export function bakeAllGameAssets(params: {
     mapRows: number;
     mapCols: number;
     tileSize: number;
-}): BakedGameAssets {
+  }): BakedGameAssets {
+    const Skia = getSkia();
     const { image: worldTexture, shader: worldShader } = bakeWorldTexture({
         worldGrid: params.worldGrid,
         mapRows: params.mapRows,
@@ -247,7 +252,7 @@ export function bakeAllGameAssets(params: {
     const miniMapPicture = bakeMiniMapPicture(params);
 
     // Player Car (240x150 behind-the-car sprite matching car.dart)
-    const playerCarImage = recordImage(240, 150, (c) => {
+    const playerCarPicture = recordPicture(240, 150, (c) => {
         const w = 240;
         const h = 150;
         const body = makePaint('#0288D1');
@@ -299,8 +304,8 @@ export function bakeAllGameAssets(params: {
         c.drawRRect(Skia.RRectXY(Skia.XYWHRect(w - 68, 76, 42, 16), 4, 4), housing);
     });
     // Structure Sprites (matching houses.dart, shops.dart, buildings.dart)
-    const propImages: Partial<Record<PropKind, SkImage>> = {};
-    propImages[PropKind.house] = recordImage(240, 200, (c) => {
+    const propPictures: Partial<Record<PropKind, SkPicture>> = {};
+    propPictures[PropKind.house] = recordPicture(240, 200, (c) => {
         const roof = Skia.PathBuilder.Make()
             .moveTo(10, 85)
             .lineTo(120, 12)
@@ -318,13 +323,13 @@ export function bakeAllGameAssets(params: {
             c.drawRect(Skia.XYWHRect(wx, 110, 40, 40), makeStrokePaint('#4E342E', 3));
         }
     });
-    propImages[PropKind.tree] = recordImage(140, 180, (c) => {
+    propPictures[PropKind.tree] = recordPicture(140, 180, (c) => {
         c.drawRect(Skia.XYWHRect(58, 105, 24, 75), makePaint('#5D4037'));
         c.drawCircle(70, 78, 52, makePaint('#1B5E20'));
         c.drawCircle(52, 66, 38, makePaint('#2E7D32'));
         c.drawCircle(86, 62, 36, makePaint('#388E3C'));
     });
-    propImages[PropKind.shop] = recordImage(280, 190, (c) => {
+    propPictures[PropKind.shop] = recordPicture(280, 190, (c) => {
         c.drawRect(Skia.XYWHRect(16, 20, 248, 170), makePaint('#ECEFF1'));
         c.drawRect(Skia.XYWHRect(10, 12, 260, 18), makePaint('#37474F'));
         for (let i = 0; i < 8; i++) {
@@ -337,7 +342,7 @@ export function bakeAllGameAssets(params: {
         c.drawRect(Skia.XYWHRect(163, 118, 85, 55), makePaint('#80DEEA'));
         c.drawRect(Skia.XYWHRect(125, 118, 30, 72), makePaint('#455A64'));
     });
-    propImages[PropKind.apartment] = recordImage(320, 380, (c) => {
+    propPictures[PropKind.apartment] = recordPicture(320, 380, (c) => {
         c.drawRect(Skia.XYWHRect(20, 20, 280, 360), makePaint('#90A4AE'));
         c.drawRect(Skia.XYWHRect(14, 12, 292, 16), makePaint('#455A64'));
         for (let floor = 0; floor < 4; floor++) {
@@ -351,7 +356,7 @@ export function bakeAllGameAssets(params: {
         }
         c.drawRect(Skia.XYWHRect(134, 318, 52, 62), makePaint('#263238'));
     });
-    propImages[PropKind.hospital] = recordImage(580, 340, (c) => {
+    propPictures[PropKind.hospital] = recordPicture(580, 340, (c) => {
         c.drawRect(Skia.XYWHRect(20, 40, 540, 300), makePaint('#FAFAFA'));
         c.drawRect(Skia.XYWHRect(14, 30, 552, 16), makePaint('#0277BD'));
         const wing = makePaint('#ECEFF1');
@@ -369,7 +374,7 @@ export function bakeAllGameAssets(params: {
         c.drawRect(Skia.XYWHRect(210, 280, 160, 60), makePaint('#0288D1'));
         c.drawRect(Skia.XYWHRect(246, 296, 88, 44), makePaint('#E1F5FE'));
     });
-    propImages[PropKind.school] = recordImage(340, 390, (c) => {
+    propPictures[PropKind.school] = recordPicture(340, 390, (c) => {
         c.drawRect(Skia.XYWHRect(20, 44, 300, 346), makePaint('#FFECB3'));
         c.drawRect(Skia.XYWHRect(12, 34, 316, 14), makePaint('#5D4037'));
         c.drawRect(Skia.XYWHRect(136, 8, 68, 36), makePaint('#FFE082'));
@@ -383,7 +388,7 @@ export function bakeAllGameAssets(params: {
         }
         c.drawRect(Skia.XYWHRect(134, 318, 72, 72), makePaint('#6D4C41'));
     });
-    propImages[PropKind.schoolSmall] = recordImage(280, 210, (c) => {
+    propPictures[PropKind.schoolSmall] = recordPicture(280, 210, (c) => {
         c.drawRect(Skia.XYWHRect(20, 54, 240, 156), makePaint('#FFECB3'));
         const roof = Skia.PathBuilder.Make()
             .moveTo(10, 54)
@@ -399,7 +404,7 @@ export function bakeAllGameAssets(params: {
         c.drawRect(Skia.XYWHRect(194, 108, 46, 42), win);
         c.drawRect(Skia.XYWHRect(114, 146, 52, 64), makePaint('#6D4C41'));
     });
-    propImages[PropKind.hotel] = recordImage(360, 520, (c) => {
+    propPictures[PropKind.hotel] = recordPicture(360, 520, (c) => {
         c.drawRect(Skia.XYWHRect(24, 32, 312, 488), makePaint('#37474F'));
         c.drawRect(Skia.XYWHRect(16, 20, 328, 18), makePaint('#FFB300'));
         c.drawRect(Skia.XYWHRect(132, 8, 96, 14), makePaint('#FFCA28'));
@@ -418,10 +423,10 @@ export function bakeAllGameAssets(params: {
     // Pedestrian NPC Frames (4 outfits x 2 walking frames)
     const shirtColors = ['#E53935', '#1E88E5', '#FDD835', '#8E24AA'];
     const pantsColors = ['#263238', '#1A237E', '#3E2723', '#37474F'];
-    const npcFrames: [SkImage, SkImage][] = shirtColors.map((shirt, idx) => {
+    const npcFrames: [SkPicture, SkPicture][] = shirtColors.map((shirt, idx) => {
         const pants = pantsColors[idx];
         const makeFrame = (stepLeft: boolean) =>
-            recordImage(64, 110, (c) => {
+            recordPicture(64, 110, (c) => {
                 const legP = makePaint(pants);
                 c.drawRRect(Skia.RRectXY(Skia.XYWHRect(20, 64, 10, stepLeft ? 34 : 42), 4, 4), legP);
                 c.drawRRect(Skia.RRectXY(Skia.XYWHRect(34, 64, 10, stepLeft ? 42 : 34), 4, 4), legP);
@@ -436,7 +441,7 @@ export function bakeAllGameAssets(params: {
     });
     // AI Traffic Vehicles (Sedans & Jeepneys in rear/front/side views)
     const carColors = ['#D32F2F', '#1976D2', '#FBC02D', '#388E3C', '#7B1FA2', '#F57C00', '#ECEFF1'];
-    const trafficSprites: Record<string, SkImage> = {};
+    const trafficSprites: Record<string, SkPicture> = {};
     const types: VehicleBodyType[] = ['sedan', 'jeepney'];
     const views: ('rear' | 'front' | 'side')[] = ['rear', 'front', 'side'];
     for (let ci = 0; ci < carColors.length; ci++) {
@@ -447,7 +452,7 @@ export function bakeAllGameAssets(params: {
                 const imgW = isSide ? (isJeepney ? 170 : 140) : isJeepney ? 104 : 96;
                 const imgH = isJeepney ? 92 : 76;
                 const key = `${ci}-${type}-${view}`;
-                trafficSprites[key] = recordImage(imgW, imgH, (c) => {
+                trafficSprites[key] = recordPicture(imgW, imgH, (c) => {
                     const body = makePaint(carColors[ci]);
                     const glass = makePaint('#263238');
                     const tire = makePaint('#151515');
@@ -501,13 +506,5 @@ export function bakeAllGameAssets(params: {
             }
         }
     }
-    return {
-        worldTexture,
-        worldShader,
-        miniMapPicture,
-        playerCarImage,
-        propImages,
-        npcFrames,
-        trafficSprites,
-    };
+    return { worldTexture, worldShader, miniMapPicture, playerCarPicture, propPictures, npcFrames, trafficSprites };
 }
