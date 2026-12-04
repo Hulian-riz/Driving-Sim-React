@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  GestureResponderEvent,
   Modal,
   Platform,
   StyleSheet,
@@ -25,6 +26,13 @@ interface GameScreenProps {
   children?: React.ReactNode;
 }
 
+interface HitRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 const GEAR_LABELS = ['R', '1', '2', '3', '4', '5', '6'];
 
 export function GameScreen({
@@ -41,6 +49,114 @@ export function GameScreen({
   const { width, height } = useWindowDimensions();
   const isCompactTouch = Platform.OS !== 'web' || Math.min(width, height) < 700;
   const [hasSaved, setHasSaved] = useState(false);
+
+  // Visual pressed states for multi-touch feedback
+  const [pressedBtns, setPressedBtns] = useState({
+    brake: false,
+    gas: false,
+    left: false,
+    right: false,
+    gearDown: false,
+    gearUp: false,
+  });
+
+  // Track previous frame's gear button touch state so each tap shifts once
+  const prevGearDownRef = useRef(false);
+  const prevGearUpRef = useRef(false);
+
+  // Calculate exact screen hitboxes for all 6 touch controls
+  const pad = 16;
+  const gap = 10;
+  const pedalSize = 68;
+  const gearW = 72;
+  const gearH = 40;
+
+  const hitBoxes: Record<keyof typeof pressedBtns, HitRect> = {
+    brake: {
+      x: pad,
+      y: height - pad - pedalSize,
+      w: pedalSize,
+      h: pedalSize,
+    },
+    gas: {
+      x: pad + pedalSize + gap,
+      y: height - pad - pedalSize,
+      w: pedalSize,
+      h: pedalSize,
+    },
+    left: {
+      x: width - pad - pedalSize * 2 - gap,
+      y: height - pad - pedalSize,
+      w: pedalSize,
+      h: pedalSize,
+    },
+    right: {
+      x: width - pad - pedalSize,
+      y: height - pad - pedalSize,
+      w: pedalSize,
+      h: pedalSize,
+    },
+    gearDown: {
+      x: width - pad - gearW * 2 - gap,
+      y: height - pad - pedalSize - gap - gearH,
+      w: gearW,
+      h: gearH,
+    },
+    gearUp: {
+      x: width - pad - gearW,
+      y: height - pad - pedalSize - gap - gearH,
+      w: gearW,
+      h: gearH,
+    },
+  };
+
+  // True multi-touch evaluator: reads ALL active fingers simultaneously
+  const handleMultiTouch = (e: GestureResponderEvent) => {
+    const touches = e.nativeEvent.touches ?? [];
+    const next = {
+      brake: false,
+      gas: false,
+      left: false,
+      right: false,
+      gearDown: false,
+      gearUp: false,
+    };
+
+    const margin = 8; // Generous finger slop margin
+    for (let i = 0; i < touches.length; i++) {
+      const tx = touches[i].pageX;
+      const ty = touches[i].pageY;
+
+      (Object.keys(hitBoxes) as (keyof typeof hitBoxes)[]).forEach((key) => {
+        const box = hitBoxes[key];
+        if (
+          tx >= box.x - margin &&
+          tx <= box.x + box.w + margin &&
+          ty >= box.y - margin &&
+          ty <= box.y + box.h + margin
+        ) {
+          next[key] = true;
+        }
+      });
+    }
+
+    car.touchBrake = next.brake;
+    car.touchGas = next.gas;
+    car.touchLeft = next.left;
+    car.touchRight = next.right;
+
+    // Trigger gear shift once on finger-down edge
+    if (next.gearDown && !prevGearDownRef.current) {
+      car.shiftGearDown();
+    }
+    if (next.gearUp && !prevGearUpRef.current) {
+      car.shiftGearUp();
+    }
+    prevGearDownRef.current = next.gearDown;
+    prevGearUpRef.current = next.gearUp;
+
+    setPressedBtns(next);
+  };
 
   const handleSaveAndExit = async (exitAfter: boolean) => {
     if (!hasSaved) {
@@ -142,6 +258,33 @@ export function GameScreen({
         </View>
       </View>
 
+      {/* Left-Side Driving Tasks Panel (Placed cleanly below Speedometer & Score HUD) */}
+      <View style={styles.tasksPanel} pointerEvents="none">
+        <Text style={styles.tasksTitle}>DRIVING TASKS</Text>
+        {scenarioManager.activeQuests.map((q, idx) => {
+          const isCurrent = idx === scenarioManager.currentQuestIndex;
+          return (
+            <View
+              key={q.scenario.id}
+              style={[styles.taskRow, isCurrent && styles.taskRowActive]}
+            >
+              <Text
+                style={[
+                  styles.taskText,
+                  q.isCompleted &&
+                  (q.isFailed ? styles.taskFailed : styles.taskDone),
+                  isCurrent && styles.taskCurrentText,
+                ]}
+                numberOfLines={1}
+              >
+                {q.isCompleted ? (q.isFailed ? '✗ ' : '✓ ') : isCurrent ? '▶ ' : '• '}
+                {q.scenario.title}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+
       {/* Top-Center Violation & Stop Sign Alert Banners */}
       <View style={styles.topCenterBanners} pointerEvents="none">
         {scoringSystem.activeWarningText && (
@@ -197,140 +340,149 @@ export function GameScreen({
         )}
       </View>
 
-      {/* Right-Side Driving Tasks Panel (Below Minimap) */}
-      <View style={styles.tasksPanel} pointerEvents="none">
-        <Text style={styles.tasksTitle}>DRIVING TASKS</Text>
-        {scenarioManager.activeQuests.map((q, idx) => {
-          const isCurrent = idx === scenarioManager.currentQuestIndex;
-          const isDone = q.recordedScore !== null;
-          const isPassed = isDone && (q.recordedScore ?? 0) >= 60;
-          const isFailed = isDone && (q.recordedScore ?? 0) < 60;
-          const statusIcon = isPassed
-            ? '✅ '
-            : isFailed
-              ? '❌ '
-              : isCurrent
-                ? '▶ '
-                : '• ';
+      {/* True Multi-Touch Overlay Layer (Supports 2+ fingers simultaneously) */}
+      {isCompactTouch && (
+        <View
+          style={StyleSheet.absoluteFill}
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+          onResponderGrant={handleMultiTouch}
+          onResponderMove={handleMultiTouch}
+          onResponderRelease={handleMultiTouch}
+          onResponderTerminate={handleMultiTouch}
+        >
+          {/* BRAKE */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.holdBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.brake.x,
+                top: hitBoxes.brake.y,
+                borderColor: '#F87171',
+                backgroundColor: pressedBtns.brake
+                  ? 'rgba(248,113,113,0.42)'
+                  : 'rgba(0,0,0,0.62)',
+              },
+            ]}
+          >
+            <Text style={styles.holdLabel}>BRAKE</Text>
+          </View>
 
-          return (
-            <View
-              key={q.scenario.id}
-              style={[styles.taskRow, isCurrent && styles.taskRowActive]}
-            >
-              <Text
-                style={[
-                  styles.taskText,
-                  isCurrent && styles.taskCurrentText,
-                  isPassed && styles.taskDone,
-                  isFailed && styles.taskFailed,
-                ]}
-                numberOfLines={2}
-              >
-                {statusIcon}
-                {q.scenario.title}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
+          {/* GAS */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.holdBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.gas.x,
+                top: hitBoxes.gas.y,
+                borderColor: '#4ADE80',
+                backgroundColor: pressedBtns.gas
+                  ? 'rgba(74,222,128,0.42)'
+                  : 'rgba(0,0,0,0.62)',
+              },
+            ]}
+          >
+            <Text style={styles.holdLabel}>GAS</Text>
+          </View>
 
-      {/* Pause Button (Top-Left below HUD or next to Minimap) */}
+          {/* GEAR DOWN */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.gearBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.gearDown.x,
+                top: hitBoxes.gearDown.y,
+                borderColor: '#FBBF24',
+                backgroundColor: pressedBtns.gearDown
+                  ? 'rgba(251,191,36,0.42)'
+                  : 'rgba(0,0,0,0.65)',
+              },
+            ]}
+          >
+            <Text style={[styles.gearLabel, { color: '#FBBF24' }]}>GEAR -</Text>
+          </View>
+
+          {/* GEAR UP */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.gearBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.gearUp.x,
+                top: hitBoxes.gearUp.y,
+                borderColor: '#7DD3FC',
+                backgroundColor: pressedBtns.gearUp
+                  ? 'rgba(125,211,252,0.42)'
+                  : 'rgba(0,0,0,0.65)',
+              },
+            ]}
+          >
+            <Text style={[styles.gearLabel, { color: '#7DD3FC' }]}>GEAR +</Text>
+          </View>
+
+          {/* LEFT */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.holdBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.left.x,
+                top: hitBoxes.left.y,
+                borderColor: '#FFFFFF',
+                backgroundColor: pressedBtns.left
+                  ? 'rgba(255,255,255,0.38)'
+                  : 'rgba(0,0,0,0.62)',
+              },
+            ]}
+          >
+            <Text style={styles.holdLabel}>LEFT</Text>
+          </View>
+
+          {/* RIGHT */}
+          <View
+            pointerEvents="none"
+            style={[
+              styles.holdBtn,
+              {
+                position: 'absolute',
+                left: hitBoxes.right.x,
+                top: hitBoxes.right.y,
+                borderColor: '#FFFFFF',
+                backgroundColor: pressedBtns.right
+                  ? 'rgba(255,255,255,0.38)'
+                  : 'rgba(0,0,0,0.62)',
+              },
+            ]}
+          >
+            <Text style={styles.holdLabel}>RIGHT</Text>
+          </View>
+        </View>
+      )}
+      {/* Pause Button (Rendered above touch layer so it is always tappable) */}
       <TouchableOpacity
         style={styles.pauseBtn}
         onPress={() => onTogglePause(true)}
       >
         <Text style={styles.pauseText}>II</Text>
       </TouchableOpacity>
-      {/* Touch Driving Controls (Also visible on narrow web windows) */}
-      {isCompactTouch && (
-        <View style={styles.controlsRow} pointerEvents="box-none">
-          {/* Left Side: Brake & Gas */}
-          <View style={styles.sideGroup}>
-            <TouchableOpacity
-              style={[styles.holdBtn, { borderColor: '#F87171' }]}
-              onPressIn={() => {
-                car.touchBrake = true;
-              }}
-              onPressOut={() => {
-                car.touchBrake = false;
-              }}
-            >
-              <Text style={styles.holdLabel}>BRAKE</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.holdBtn, { borderColor: '#4ADE80' }]}
-              onPressIn={() => {
-                car.touchGas = true;
-              }}
-              onPressOut={() => {
-                car.touchGas = false;
-              }}
-            >
-              <Text style={styles.holdLabel}>GAS</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Right Side: Gear Shift + Left/Right Steering */}
-          <View style={styles.rightStack}>
-            <View style={styles.gearRow}>
-              <TouchableOpacity
-                style={[styles.gearBtn, { borderColor: '#FBBF24' }]}
-                onPress={() => car.shiftGearDown()}
-              >
-                <Text style={[styles.gearLabel, { color: '#FBBF24' }]}>
-                  GEAR -
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.gearBtn, { borderColor: '#7DD3FC' }]}
-                onPress={() => car.shiftGearUp()}
-              >
-                <Text style={[styles.gearLabel, { color: '#7DD3FC' }]}>
-                  GEAR +
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.sideGroup}>
-              <TouchableOpacity
-                style={[styles.holdBtn, { borderColor: '#FFFFFF' }]}
-                onPressIn={() => {
-                  car.touchLeft = true;
-                }}
-                onPressOut={() => {
-                  car.touchLeft = false;
-                }}
-              >
-                <Text style={styles.holdLabel}>◀ LEFT</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.holdBtn, { borderColor: '#FFFFFF' }]}
-                onPressIn={() => {
-                  car.touchRight = true;
-                }}
-                onPressOut={() => {
-                  car.touchRight = false;
-                }}
-              >
-                <Text style={styles.holdLabel}>RIGHT ▶</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      )}
 
       {/* Web Keyboard Controls Hint */}
       {Platform.OS === 'web' && (
         <View style={styles.webHintBadge} pointerEvents="none">
           <Text style={styles.webHintText}>
-            WASD / Arrows: Drive • Space: Brake • Q/E: Shift Gear
+            WASD / Arrows: Drive • Q / E: Shift Gears
           </Text>
         </View>
       )}
+
       {/* Pause Modal */}
       <Modal visible={paused} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
@@ -365,28 +517,17 @@ export function GameScreen({
           </View>
         </View>
       </Modal>
-
       {/* Exam Finished Overlay */}
       <Modal
         visible={scenarioManager.isExamFinished}
         transparent
-        animationType="fade"
+        animationType="slide"
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text
-              style={[
-                styles.modalTitle,
-                {
-                  color: scenarioManager.isExamPassed ? '#4ADE80' : '#F87171',
-                },
-              ]}
-            >
-              {scenarioManager.isExamPassed
-                ? '🎉 PRACTICAL EXAM PASSED'
-                : '❌ PRACTICAL EXAM FAILED'}
+            <Text style={styles.modalTitle}>
+              {scenarioManager.isExamPassed ? 'EXAM PASSED!' : 'EXAM FAILED'}
             </Text>
-
             <Text style={styles.avgText}>
               Final Average: {Math.round(scenarioManager.finalAverageScore)}%
             </Text>
@@ -463,6 +604,22 @@ const styles = StyleSheet.create({
   gearCellTextActive: { color: '#0F172A' },
   scoreVal: { fontSize: 17, fontWeight: '900', fontFamily: 'monospace' },
   limitVal: { color: '#E2E8F0', fontSize: 11.5, fontWeight: '700', marginTop: 4 },
+  tasksPanel: {
+    position: 'absolute',
+    top: 96,
+    left: 14,
+    width: 225,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    borderRadius: 10,
+    padding: 8,
+  },
+  tasksTitle: { color: '#FBBF24', fontSize: 10.5, fontWeight: '900', marginBottom: 4 },
+  taskRow: { paddingVertical: 2, paddingHorizontal: 4, borderRadius: 4 },
+  taskRowActive: { backgroundColor: 'rgba(251,191,36,0.2)' },
+  taskText: { color: '#CBD5E1', fontSize: 10.5 },
+  taskCurrentText: { color: '#FFFFFF', fontWeight: '800' },
+  taskDone: { color: '#4ADE80' },
+  taskFailed: { color: '#F87171' },
   topCenterBanners: {
     position: 'absolute',
     top: 14,
@@ -505,26 +662,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   instructorText: { color: '#E0F2FE', fontSize: 12, fontWeight: '700', textAlign: 'center' },
-  tasksPanel: {
-    position: 'absolute',
-    top: 168,
-    right: 14,
-    width: 215,
-    backgroundColor: 'rgba(0,0,0,0.68)',
-    borderRadius: 10,
-    padding: 8,
-  },
-  tasksTitle: { color: '#FBBF24', fontSize: 10.5, fontWeight: '900', marginBottom: 4 },
-  taskRow: { paddingVertical: 2, paddingHorizontal: 4, borderRadius: 4 },
-  taskRowActive: { backgroundColor: 'rgba(251,191,36,0.2)' },
-  taskText: { color: '#CBD5E1', fontSize: 10.5 },
-  taskCurrentText: { color: '#FFFFFF', fontWeight: '800' },
-  taskDone: { color: '#4ADE80' },
-  taskFailed: { color: '#F87171' },
   pauseBtn: {
     position: 'absolute',
-    top: 98,
-    left: 14,
+    top: 14,
+    left: 332,
     width: 38,
     height: 38,
     borderRadius: 19,
@@ -545,23 +686,10 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   webHintText: { color: '#CBD5E1', fontSize: 11, fontWeight: '600' },
-  controlsRow: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-end',
-  },
-  sideGroup: { flexDirection: 'row', gap: 10 },
-  rightStack: { alignItems: 'flex-end', gap: 10 },
-  gearRow: { flexDirection: 'row', gap: 10 },
   gearBtn: {
     width: 72,
     height: 40,
     borderRadius: 12,
-    backgroundColor: 'rgba(0,0,0,0.65)',
     borderWidth: 1.5,
     justifyContent: 'center',
     alignItems: 'center',
@@ -571,7 +699,6 @@ const styles = StyleSheet.create({
     width: 68,
     height: 68,
     borderRadius: 16,
-    backgroundColor: 'rgba(0,0,0,0.62)',
     borderWidth: 2,
     justifyContent: 'center',
     alignItems: 'center',
