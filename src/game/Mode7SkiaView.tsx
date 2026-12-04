@@ -24,7 +24,14 @@ import {
   StopSignSkia,
 } from './roadSigns';
 import { BakedGameAssets } from './structures/spriteBakery';
-import { getActiveSignal, TrafficLightSkia } from './trafficLight';
+import {
+  getActiveSignal,
+  isTrafficLightPointingAtPlayer,
+  TrafficLightSkia,
+} from './trafficLight';
+
+
+
 
 interface Mode7SkiaViewProps {
   width: number;
@@ -408,6 +415,14 @@ export function Mode7SkiaView({
             playerY,
           });
           if (prop.kind === PropKind.trafficLight) {
+            const lightFacingPlayer = isTrafficLightPointingAtPlayer({
+              lightX: prop.worldX,
+              lightY: prop.worldY,
+              facingAngle: prop.facingAngle ?? Math.PI / 2,
+              playerX,
+              playerY,
+              playerAngle,
+            });
             return (
               <TrafficLightSkia
                 key={item.key}
@@ -415,10 +430,11 @@ export function Mode7SkiaView({
                 baseY={item.y}
                 scale={item.scale}
                 activeColor={getActiveSignal(signalTimer, prop.isHorizontalRoad ?? true)}
-                isFacingPlayer={facingPlayer}
+                isFacingPlayer={lightFacingPlayer}
               />
             );
           }
+   
           if (prop.kind === PropKind.stopSign) {
             return (
               <StopSignSkia
