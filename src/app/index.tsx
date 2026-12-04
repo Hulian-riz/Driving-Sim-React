@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import DrivingCanvasEntry from '../game/DrivingCanvasEntry';
 import {
   ActivityIndicator,
   Platform,
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { databaseHelper } from '../db/databaseHelper';
+import DrivingCanvasEntry from '../game/DrivingCanvasEntry';
 import { TileType } from '../game/mode7Engine';
 import { NpcManager } from '../game/npcManager';
 import { NpcTrafficManager } from '../game/npcTrafficManager';
@@ -232,10 +232,13 @@ export default function Index() {
         const isOffRoad =
           currentTile === TileType.grass || currentTile === TileType.sidewalk;
 
-        npcManagerRef.current.update(dt, {
-          getTileAtWorld,
-          signalTimer: signalTimerRef.current,
-        });
+          npcManagerRef.current.update(dt, {
+            getTileAtWorld,
+            signalTimer: signalTimerRef.current,
+            vehicles: trafficManagerRef.current.vehicles,
+            playerX: car.x,
+            playerY: car.y,
+          });  
 
         car.update(dt, {
           isOffRoad,

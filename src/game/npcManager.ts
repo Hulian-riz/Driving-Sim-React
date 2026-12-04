@@ -52,13 +52,22 @@ export class NpcManager {
     params: {
       getTileAtWorld: (wx: number, wy: number) => TileType;
       signalTimer: number;
+      vehicles?: { worldX: number; worldY: number; speed: number }[];
+      playerX?: number;
+      playerY?: number;
     }
   ): void {
-    const { getTileAtWorld, signalTimer } = params;
+    const {
+      getTileAtWorld,
+      signalTimer,
+      vehicles = [],
+      playerX = -9999,
+      playerY = -9999,
+    } = params;
 
     for (const npc of this.npcs) {
-      const lookAheadX = npc.worldX + Math.cos(npc.angle) * 26.0;
-      const lookAheadY = npc.worldY + Math.sin(npc.angle) * 26.0;
+      const lookAheadX = npc.worldX + Math.cos(npc.angle) * 28.0;
+      const lookAheadY = npc.worldY + Math.sin(npc.angle) * 28.0;
       const currentTile = getTileAtWorld(npc.worldX, npc.worldY);
       const nextTile = getTileAtWorld(lookAheadX, lookAheadY);
 
@@ -75,13 +84,27 @@ export class NpcManager {
         Math.abs(Math.sin(npc.angle)) > Math.abs(Math.cos(npc.angle));
       const roadSignal = getActiveSignal(signalTimer, crossingHorizontalRoad);
 
-      // Wait on the sidewalk until the road they are about to cross has a RED light
-      if (
-        currentTile === TileType.sidewalk &&
-        nextIsCrosswalk &&
-        roadSignal !== 'red'
-      ) {
-        continue;
+      // Check if red phase is about to expire within 1.5s so pedestrians don't start crossing late
+      const redEndingSoon =
+        getActiveSignal(signalTimer + 1.5, crossingHorizontalRoad) !== 'red';
+   
+
+      // Wait on the sidewalk until the road they are about to cross has a steady RED light
+      if (!currentIsCrosswalk && nextIsCrosswalk) {
+        if (roadSignal !== 'red' || redEndingSoon) {
+          continue;
+        }
+        // Also check if a moving vehicle is already right on top of the crosswalk
+        const carTooClose =
+          Math.hypot(playerX - lookAheadX, playerY - lookAheadY) < 115 ||
+          vehicles.some(
+            (v) =>
+              v.speed > 25 &&
+              Math.hypot(v.worldX - lookAheadX, v.worldY - lookAheadY) < 115
+          );
+        if (carTooClose) {
+          continue;
+        }
       }
 
       if (!nextIsWalkable || (!currentIsCrosswalk && Math.random() < 0.004)) {
@@ -90,7 +113,6 @@ export class NpcManager {
           npc.angle - Math.PI / 2,
           npc.angle + Math.PI,
         ];
-        // Shuffle candidates
         for (let i = candidates.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1));
           [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
@@ -115,8 +137,9 @@ export class NpcManager {
           npc.angle += Math.PI;
         }
       } else {
+        // Hurry across if already mid-crosswalk when the light turns green
         const speedMult =
-          currentIsCrosswalk && roadSignal !== 'red' ? 1.45 : 1.0;
+          currentIsCrosswalk && roadSignal !== 'red' ? 1.55 : 1.0;
         npc.worldX += Math.cos(npc.angle) * npc.walkSpeed * speedMult * dt;
         npc.worldY += Math.sin(npc.angle) * npc.walkSpeed * speedMult * dt;
         npc.animTimer += dt * 6.0 * speedMult;

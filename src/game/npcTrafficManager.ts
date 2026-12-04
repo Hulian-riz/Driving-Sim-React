@@ -7,8 +7,7 @@ import {
 import { PedestrianNpc } from './npcManager';
 import { RectBox } from './scenarioManager';
 import {
-    getActiveSignal,
-    isTrafficLightPointingAtPlayer,
+    getActiveSignal
 } from './trafficLight';
 
 export type VehicleBodyType = 'sedan' | 'jeepney';
@@ -616,36 +615,50 @@ export class NpcTrafficManager {
                 }
             }
             let mustStop = false;
+            let stoppedForRedLight = false;
             let blockedByNpc = false;
-            // 1. Stop for Red/Yellow Traffic Lights facing this vehicle
+            // 1. Stop for Red/Yellow Traffic Lights facing this vehicle (supports both near-side and far-side intersection poles)
             for (const prop of worldProps) {
-                if (prop.kind !== PropKind.trafficLight) continue;
-                const dx = prop.worldX - v.worldX;
-                const dy = prop.worldY - v.worldY;
-                const dist = Math.hypot(dx, dy);
-                if (dist > 240) continue;
-                const forwardDot =
-                    (dx * Math.cos(v.angle) + dy * Math.sin(v.angle)) /
-                    Math.max(1.0, dist);
-                const lightFacingCar = isTrafficLightPointingAtPlayer({
-                    lightX: prop.worldX,
-                    lightY: prop.worldY,
-                    facingAngle: prop.facingAngle ?? 0,
-                    playerX: v.worldX,
-                    playerY: v.worldY,
-                    playerAngle: v.angle,
-                });
-                if (forwardDot > 0.72 && lightFacingCar && dist > 55 && dist < 210) {
-                    const signal = getActiveSignal(
-                        signalTimer,
-                        prop.isHorizontalRoad ?? true
-                    );
-                    if (signal === 'red' || signal === 'yellow') {
-                        mustStop = true;
-                        break;
-                    }
+              if (prop.kind !== PropKind.trafficLight) continue;
+      
+              const facingAngle = prop.facingAngle ?? 0;
+              const faceX = Math.cos(facingAngle);
+              const faceY = Math.sin(facingAngle);
+      
+              // Car must be driving opposite to the direction the traffic light faces
+              const headingDot =
+                Math.cos(v.angle) * faceX + Math.sin(v.angle) * faceY;
+              if (headingDot > -0.75) continue;
+      
+              const dx = v.worldX - prop.worldX;
+              const dy = v.worldY - prop.worldY;
+              const forwardDistFromPole = dx * faceX + dy * faceY;
+              const lateralDist = Math.abs(dx * -faceY + dy * faceX);
+      
+              // Must be in the road lanes controlled by this pole
+              if (lateralDist > 380) continue;
+      
+              const signal = getActiveSignal(
+                signalTimer,
+                prop.isHorizontalRoad ?? true
+              );
+      
+              if (signal === 'red' || signal === 'yellow') {
+                // Stop zone before the crosswalk/stop line:
+                // - Far-side intersection poles sit ~480-660px past the stop line
+                // - Near-side poles sit ~80-250px past the stop line
+                const inFarSideStopZone =
+                  forwardDistFromPole >= 470 && forwardDistFromPole <= 670;
+                const inNearSideStopZone =
+                  forwardDistFromPole >= 80 && forwardDistFromPole <= 250;
+      
+                if (inFarSideStopZone || inNearSideStopZone) {
+                    mustStop = true;
+                    stoppedForRedLight = true;
+                    break;                    
                 }
-            }
+              }
+            }      
             // 2. Yield to pedestrians ahead
             if (!mustStop) {
                 for (const ped of pedestrians) {
@@ -697,16 +710,16 @@ export class NpcTrafficManager {
                     }
                 }
             }
-            if (blockedByNpc && v.speed < 8.0) {
+            if (!stoppedForRedLight && blockedByNpc && v.speed < 8.0) {
                 v.npcWaitTimer += dt;
                 if (v.npcWaitTimer >= 1.8) {
-                    v.deadlockBypassTimer = 1.4;
-                    v.npcWaitTimer = 0.0;
-                    mustStop = false;
+                  v.deadlockBypassTimer = 1.4;
+                  v.npcWaitTimer = 0.0;
+                  mustStop = false;
                 }
-            } else {
+              } else {
                 v.npcWaitTimer = 0.0;
-            }
+              }           
             // 5. Smooth acceleration or braking
             if (mustStop) {
                 v.speed = Math.max(0.0, v.speed - 360.0 * dt);
