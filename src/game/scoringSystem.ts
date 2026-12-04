@@ -689,19 +689,41 @@ export class ScoringSystem {
             case 'zone_rotunda': {
                 const rotunda = scenarioZones.zone_rotunda;
                 if (rotunda && playerCar.displayKmh > 6) {
-                    const centerX = rotunda.x + rotunda.width * 0.5;
-                    const centerY = rotunda.y + rotunda.height * 0.5;
-                    const dx = playerCar.x - centerX;
-                    const dy = playerCar.y - centerY;
-                    const ccwDot =
-                        Math.cos(playerCar.angle) * dy + Math.sin(playerCar.angle) * -dx;
-                    if (ccwDot < -0.55) {
-                        this.scenarioRuleCooldown = 4.5;
-                        this.recordViolation(ViolationCatalog.rotunda_wrong_way);
+                    // Only check counter-clockwise circulation when physically inside the rotunda ring
+                    const insideBounds =
+                        playerCar.x >= rotunda.x &&
+                        playerCar.x <= rotunda.x + rotunda.width &&
+                        playerCar.y >= rotunda.y &&
+                        playerCar.y <= rotunda.y + rotunda.height;
+
+                    if (insideBounds) {
+                        const outerRadius = 490.0;
+                        const innerRadius = 250.0;
+                        const centerX = rotunda.x + rotunda.width - outerRadius;
+                        const centerY = rotunda.y + outerRadius;
+                        const dx = playerCar.x - centerX;
+                        const dy = playerCar.y - centerY;
+                        const distFromCenter = Math.hypot(dx, dy);
+            
+                        if (distFromCenter >= innerRadius && distFromCenter <= outerRadius) {            
+
+                            // Normalize radial vector so tangent dot product is unit-length
+                            const rx = dx / distFromCenter;
+                            const ry = dy / distFromCenter;
+                            // In screen/world coords (Y down), counter-clockwise tangent is (ry, -rx)
+                            const ccwDot =
+                                Math.cos(playerCar.angle) * ry +
+                                Math.sin(playerCar.angle) * -rx;
+                            if (ccwDot < -0.55) {
+                                this.scenarioRuleCooldown = 4.5;
+                                this.recordViolation(ViolationCatalog.rotunda_wrong_way);
+                            }
+                        }
                     }
                 }
                 break;
             }
+
             case 'zone_parking':
                 if (
                     (currentTile === TileType.intersection ||

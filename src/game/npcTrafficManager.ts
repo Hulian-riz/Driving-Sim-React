@@ -81,21 +81,33 @@ export class NpcTrafficManager {
         return null;
     }
 
+    private getRotundaCircle(rotundaRect: RectBox): {
+        cx: number;
+        cy: number;
+        innerRadius: number;
+        outerRadius: number;
+    } {
+        // In city_map.tmx, zone_rotunda includes a south-west approach tail;
+        // the circular roundabout ring sits in the upper-right section of the polygon.
+        const outerRadius = 490.0;
+        const innerRadius = 250.0;
+        const cx = rotundaRect.x + rotundaRect.width - outerRadius;
+        const cy = rotundaRect.y + outerRadius;
+        return { cx, cy, innerRadius, outerRadius };
+    }
+
     private isInsideRotundaRing(
         wx: number,
         wy: number,
         rotundaRect?: RectBox
     ): boolean {
-        if (!rotundaRect || !pointInBox(wx, wy, rotundaRect)) {
-            return false;
-        }
-        const circleRadius =
-            Math.min(rotundaRect.width, rotundaRect.height) * 0.46;
-        const centerX = rotundaRect.x + circleRadius;
-        const centerY = rotundaRect.y + circleRadius;
-        const dist = Math.hypot(wx - centerX, wy - centerY);
-        return dist <= circleRadius;
+        if (!rotundaRect) return false;
+        const { cx, cy, innerRadius, outerRadius } =
+            this.getRotundaCircle(rotundaRect);
+        const dist = Math.hypot(wx - cx, wy - cy);
+        return dist >= innerRadius && dist <= outerRadius;
     }
+
 
     private isValidLaneForHeading(
         wx: number,
@@ -278,24 +290,26 @@ export class NpcTrafficManager {
         wy: number,
         rotunda: RectBox
     ): number {
-        const circleRadius = Math.min(rotunda.width, rotunda.height) * 0.46;
-        const cx = rotunda.x + circleRadius;
-        const cy = rotunda.y + circleRadius;
+        const { cx, cy, innerRadius, outerRadius } =
+            this.getRotundaCircle(rotunda);
         const dx = wx - cx;
         const dy = wy - cy;
         const r = Math.max(1.0, Math.sqrt(dx * dx + dy * dy));
-        const idealRadius = circleRadius * 0.68;
+
+        // Middle of the paved circular asphalt ring (~370px from center)
+        const idealRadius = (innerRadius + outerRadius) * 0.5;
         const radialError = r - idealRadius;
         const tx = dy / r;
         const ty = -dx / r;
         const inwardPull = Math.max(
-            -0.75,
-            Math.min(0.75, radialError / Math.max(40.0, idealRadius))
+            -0.8,
+            Math.min(0.8, radialError / 90.0)
         );
         const vx = tx - (dx / r) * inwardPull;
         const vy = ty - (dy / r) * inwardPull;
         return Math.atan2(vy, vx);
     }
+
 
     private isAtIntersection(
         col: number,
@@ -619,46 +633,46 @@ export class NpcTrafficManager {
             let blockedByNpc = false;
             // 1. Stop for Red/Yellow Traffic Lights facing this vehicle (supports both near-side and far-side intersection poles)
             for (const prop of worldProps) {
-              if (prop.kind !== PropKind.trafficLight) continue;
-      
-              const facingAngle = prop.facingAngle ?? 0;
-              const faceX = Math.cos(facingAngle);
-              const faceY = Math.sin(facingAngle);
-      
-              // Car must be driving opposite to the direction the traffic light faces
-              const headingDot =
-                Math.cos(v.angle) * faceX + Math.sin(v.angle) * faceY;
-              if (headingDot > -0.75) continue;
-      
-              const dx = v.worldX - prop.worldX;
-              const dy = v.worldY - prop.worldY;
-              const forwardDistFromPole = dx * faceX + dy * faceY;
-              const lateralDist = Math.abs(dx * -faceY + dy * faceX);
-      
-              // Must be in the road lanes controlled by this pole
-              if (lateralDist > 380) continue;
-      
-              const signal = getActiveSignal(
-                signalTimer,
-                prop.isHorizontalRoad ?? true
-              );
-      
-              if (signal === 'red' || signal === 'yellow') {
-                // Stop zone before the crosswalk/stop line:
-                // - Far-side intersection poles sit ~480-660px past the stop line
-                // - Near-side poles sit ~80-250px past the stop line
-                const inFarSideStopZone =
-                  forwardDistFromPole >= 470 && forwardDistFromPole <= 670;
-                const inNearSideStopZone =
-                  forwardDistFromPole >= 80 && forwardDistFromPole <= 250;
-      
-                if (inFarSideStopZone || inNearSideStopZone) {
-                    mustStop = true;
-                    stoppedForRedLight = true;
-                    break;                    
+                if (prop.kind !== PropKind.trafficLight) continue;
+
+                const facingAngle = prop.facingAngle ?? 0;
+                const faceX = Math.cos(facingAngle);
+                const faceY = Math.sin(facingAngle);
+
+                // Car must be driving opposite to the direction the traffic light faces
+                const headingDot =
+                    Math.cos(v.angle) * faceX + Math.sin(v.angle) * faceY;
+                if (headingDot > -0.75) continue;
+
+                const dx = v.worldX - prop.worldX;
+                const dy = v.worldY - prop.worldY;
+                const forwardDistFromPole = dx * faceX + dy * faceY;
+                const lateralDist = Math.abs(dx * -faceY + dy * faceX);
+
+                // Must be in the road lanes controlled by this pole
+                if (lateralDist > 380) continue;
+
+                const signal = getActiveSignal(
+                    signalTimer,
+                    prop.isHorizontalRoad ?? true
+                );
+
+                if (signal === 'red' || signal === 'yellow') {
+                    // Stop zone before the crosswalk/stop line:
+                    // - Far-side intersection poles sit ~480-660px past the stop line
+                    // - Near-side poles sit ~80-250px past the stop line
+                    const inFarSideStopZone =
+                        forwardDistFromPole >= 470 && forwardDistFromPole <= 670;
+                    const inNearSideStopZone =
+                        forwardDistFromPole >= 80 && forwardDistFromPole <= 250;
+
+                    if (inFarSideStopZone || inNearSideStopZone) {
+                        mustStop = true;
+                        stoppedForRedLight = true;
+                        break;
+                    }
                 }
-              }
-            }      
+            }
             // 2. Yield to pedestrians ahead
             if (!mustStop) {
                 for (const ped of pedestrians) {
@@ -713,13 +727,13 @@ export class NpcTrafficManager {
             if (!stoppedForRedLight && blockedByNpc && v.speed < 8.0) {
                 v.npcWaitTimer += dt;
                 if (v.npcWaitTimer >= 1.8) {
-                  v.deadlockBypassTimer = 1.4;
-                  v.npcWaitTimer = 0.0;
-                  mustStop = false;
+                    v.deadlockBypassTimer = 1.4;
+                    v.npcWaitTimer = 0.0;
+                    mustStop = false;
                 }
-              } else {
+            } else {
                 v.npcWaitTimer = 0.0;
-              }           
+            }
             // 5. Smooth acceleration or braking
             if (mustStop) {
                 v.speed = Math.max(0.0, v.speed - 360.0 * dt);
@@ -771,39 +785,31 @@ export class NpcTrafficManager {
                 const cardinalTangential = this.snapToCardinal(smoothCcw);
                 const rightExitAngle = cardinalTangential + Math.PI / 2;
                 let exitedRotunda = false;
-                if (
-                    !v.hasTurnedInIntersection &&
-                    v.turnCooldown <= 0 &&
-                    Math.random() < 0.14
-                ) {
-                    for (const mult of [3.5, 5.0, 6.5, 8.0]) {
-                        const exitCheckX =
-                            v.worldX + Math.cos(rightExitAngle) * (tileSize * mult);
-                        const exitCheckY =
-                            v.worldY + Math.sin(rightExitAngle) * (tileSize * mult);
-                        const ec = Math.max(
-                            1,
-                            Math.min(mapCols - 2, Math.floor(exitCheckX / tileSize))
-                        );
-                        const er = Math.max(
-                            1,
-                            Math.min(mapRows - 2, Math.floor(exitCheckY / tileSize))
-                        );
-                        if (
-                            this.isDrivableRoad(worldGrid[er][ec]) &&
-                            this.isValidLaneForHeading(
-                                exitCheckX,
-                                exitCheckY,
-                                rightExitAngle,
-                                {
-                                    roadZones,
-                                    worldGrid,
-                                    mapRows,
-                                    mapCols,
-                                    tileSize,
-                                }
-                            )
-                        ) {
+
+                const tangentAlignment =
+                    Math.cos(smoothCcw) * Math.cos(cardinalTangential) +
+                    Math.sin(smoothCcw) * Math.sin(cardinalTangential);
+
+                if (tangentAlignment > 0.85 && v.turnCooldown <= 0) {
+                    const { cx, cy, outerRadius } =
+                        this.getRotundaCircle(rotundaZone);
+
+                    // Probe 1.5 tiles past the outer curb (outerRadius + 96px) in the exit direction
+                    const probeDist = outerRadius + tileSize * 1.5;
+                    const exitCheckX = cx + Math.cos(rightExitAngle) * probeDist;
+                    const exitCheckY = cy + Math.sin(rightExitAngle) * probeDist;
+
+                    const ec = Math.max(
+                        1,
+                        Math.min(mapCols - 2, Math.floor(exitCheckX / tileSize))
+                    );
+                    const er = Math.max(
+                        1,
+                        Math.min(mapRows - 2, Math.floor(exitCheckY / tileSize))
+                    );
+
+                    if (this.isDrivableRoad(worldGrid[er][ec])) {
+                        if (Math.random() < 0.65) {
                             const exitLanePos = this.alignToRoadZone(
                                 exitCheckX,
                                 exitCheckY,
@@ -816,16 +822,22 @@ export class NpcTrafficManager {
                                     tileSize,
                                 }
                             );
-                            v.worldX = exitLanePos.x;
-                            v.worldY = exitLanePos.y;
+
+                            const useAligned = this.isDrivableRoad(
+                                getTileAtWorld(exitLanePos.x, exitLanePos.y)
+                            );
+                            v.worldX = useAligned ? exitLanePos.x : exitCheckX;
+                            v.worldY = useAligned ? exitLanePos.y : exitCheckY;
                             v.angle = rightExitAngle;
                             v.hasTurnedInIntersection = true;
-                            v.turnCooldown = 3.0;
+                            v.turnCooldown = 2.5;
                             exitedRotunda = true;
-                            break;
+                        } else {
+                            v.turnCooldown = 0.75;
                         }
                     }
                 }
+
                 if (!exitedRotunda) {
                     v.angle = smoothCcw;
                 }
