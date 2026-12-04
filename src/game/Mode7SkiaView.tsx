@@ -235,11 +235,14 @@ export function Mode7SkiaView({
   })();
 
 
-  // Behind-the-car player dimensions & lean
+  // Responsive behind-the-car dimensions & lean (scales cleanly across mobile & desktop)
   const centerX = width * 0.5;
-  const baseY = height - 24;
-  const drawW = 200;
-  const drawH = 126;
+  const carScale = Math.max(0.65, Math.min(1.25, Math.min(width / 960, height / 540)));
+  const drawW = 240 * carScale;
+  const drawH = 150 * carScale;
+  const baseY = height - Math.max(16, 22 * carScale);
+
+
   const steerLean =
     ((isTurningRight ? 1 : 0) - (isTurningLeft ? 1 : 0)) * speedRatio * 0.045;
   const bumpY =
