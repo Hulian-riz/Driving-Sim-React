@@ -482,7 +482,13 @@ export function Mode7SkiaView({
                 x={item.x}
                 baseY={item.y}
                 scale={item.scale}
-                kind={prop.kind === PropKind.schoolZoneSign ? 'school' : 'pedestrian'}
+                kind={
+                  prop.kind === PropKind.schoolZoneSign
+                    ? 'school'
+                    : prop.kind === PropKind.noUTurnSign
+                    ? 'noUTurn'
+                    : 'pedestrian'
+                }
                 isFacingPlayer={facingPlayer}
               />
             );
